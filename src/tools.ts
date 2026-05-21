@@ -1,8 +1,9 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { defaultConfig, loadConfig } from './config';
+import { readHandoff } from './handoff';
 import { spawnAgent } from './herdr';
 import { loadAgents, loadTasks, saveAgents, saveTasks, type OverseerAgentRecord, type OverseerTaskRecord } from './state';
 import { createNodeCommandRunner, createWorkspace, type CommandRunner } from './workspace';
@@ -102,8 +103,7 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
     description: 'Read a structured worker handoff for a task and agent',
     parameters: Type.Object({ taskId: Type.String(), agentId: Type.String() }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const filePath = join(ctx.cwd, '.pi', 'overseer', 'handoffs', `${params.taskId}-${params.agentId}.json`);
-      const handoff = JSON.parse(await readFile(filePath, 'utf8'));
+      const handoff = await readHandoff(ctx.cwd, params.taskId, params.agentId);
       return textResult(JSON.stringify(handoff, null, 2), { handoff });
     },
   });
