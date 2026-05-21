@@ -1,0 +1,75 @@
+# Pi Overseer Dogfood Checklist
+
+## Setup
+
+```bash
+mkdir -p ~/.pi/agent/extensions/pi-overseer
+# From this repo, install or symlink the extension package:
+ln -sfn "$PWD" ~/.pi/agent/extensions/pi-overseer
+pi /reload
+```
+
+Alternative quick test:
+
+```bash
+pi -e ./src/index.ts
+```
+
+Set a role explicitly when needed:
+
+```bash
+PI_OVERSEER_ROLE=overseer pi -e ./src/index.ts
+PI_OVERSEER_ROLE=implementer pi -e ./src/index.ts
+```
+
+## First Run
+
+- [ ] Start pi as overseer.
+- [ ] Run `/overseer` and confirm role/status renders.
+- [ ] Spawn an implementer for a trivial `td` task:
+
+  ```text
+  /overseer-spawn implementer td-123
+  ```
+
+- [ ] Confirm a Herdr pane appears when using `overseer_spawn_agent`.
+- [ ] Confirm worker cannot push:
+
+  ```bash
+  jj git push --bookmark test
+  ```
+
+- [ ] Confirm overseer cannot push until human approves the exact command:
+
+  ```text
+  /overseer-approve-external jj git push --remote origin --bookmark feature/foo
+  ```
+
+- [ ] Confirm worker handoff appears under `.pi/overseer/handoffs/`.
+- [ ] Run tester and record a test result with `overseer_record_test_run`.
+- [ ] Integrate manually only after gates pass.
+
+## Recovery
+
+- If Herdr dies, inspect `.pi/overseer/agents.json` to find assigned workspace paths and task IDs.
+- If a JJ workspace is stale, the overseer should rebase, abandon, or recreate it; workers should not delete shared workspace state.
+- If a worker loses context, relaunch it with the task ID, workspace path, and required handoff format.
+- If policy blocks a valid command, use an overseer override path with a reason; do not weaken worker defaults silently.
+- If an approval token is stale, create a new token for the exact command and current revision.
+
+## Acceptance Smoke Test
+
+```bash
+mkdir /tmp/pi-overseer-smoke
+cd /tmp/pi-overseer-smoke
+jj git init --colocate
+printf '{"scripts":{"test":"echo ok"}}' > package.json
+PI_OVERSEER_ROLE=overseer pi -e /path/to/pi-overseer/src/index.ts
+```
+
+Expected:
+
+- Overseer status appears in footer.
+- Worker roles are denied push/approve/close commands.
+- Test runs and handoffs are persisted under `.pi/overseer/`.
+- External side effects require exact, single-use approval tokens.
