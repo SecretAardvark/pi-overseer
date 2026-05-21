@@ -13,6 +13,15 @@ const externalSideEffectPatterns = [
   'bun publish *',
 ];
 
+export async function handleBashCommandPolicy(args: {
+  projectRoot: string;
+  role: OverseerRole;
+  command: string;
+  config?: OverseerConfig;
+}): Promise<CommandDecision> {
+  return evaluateCommand(args.role, args.command, args.config ?? defaultConfig);
+}
+
 export function evaluateCommand(
   role: OverseerRole,
   command: string,
