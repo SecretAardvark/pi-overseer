@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { OverseerConfig, OverseerRole } from './types';
 
@@ -22,6 +23,25 @@ export interface WorkspaceContext {
   projectRoot: string;
   config: OverseerConfig;
   runner: CommandRunner;
+}
+
+export function createNodeCommandRunner(): CommandRunner {
+  return {
+    run(command, args, options) {
+      return new Promise((resolvePromise, reject) => {
+        const child = spawn(command, args, { cwd: options?.cwd });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => (stdout += String(chunk)));
+        child.stderr.on('data', (chunk) => (stderr += String(chunk)));
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolvePromise({ stdout, stderr });
+          else reject(new Error(`${command} ${args.join(' ')} exited ${code}: ${stderr}`));
+        });
+      });
+    },
+  };
 }
 
 export async function createWorkspace(args: CreateWorkspaceArgs, ctx: WorkspaceContext): Promise<CreatedWorkspace> {

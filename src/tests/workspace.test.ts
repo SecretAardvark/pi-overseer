@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createWorkspace, listWorkspaces, workspaceStatus, cleanupWorkspace, type CommandRunner } from '../workspace';
+import { createNodeCommandRunner, createWorkspace, listWorkspaces, workspaceStatus, cleanupWorkspace, type CommandRunner } from '../workspace';
 import { defaultConfig } from '../config';
 
 describe('jj workspace lifecycle', () => {
@@ -44,6 +44,15 @@ describe('jj workspace lifecycle', () => {
     await cleanupWorkspace('worker', 'overseer', { projectRoot: '/repo', config: defaultConfig, runner });
 
     expect(runner.calls).toEqual([{ command: 'jj', args: ['workspace', 'forget', 'worker'], options: { cwd: '/repo' } }]);
+  });
+
+  test('node command runner executes commands and captures stdout', async () => {
+    const runner = createNodeCommandRunner();
+
+    const result = await runner.run(process.execPath, ['-e', 'console.log("ok")']);
+
+    expect(result.stdout.trim()).toBe('ok');
+    expect(result.stderr).toBe('');
   });
 });
 
