@@ -6,8 +6,11 @@ export interface OverseerAgentRecord {
   agentId: string;
   role: OverseerRole;
   taskId?: string;
+  /** @deprecated use jjWorkspacePath */
   workspacePath: string;
+  jjWorkspacePath?: string;
   herdrWorkspaceId?: string;
+  herdrPaneId?: string;
   status: 'starting' | 'running' | 'blocked' | 'done' | 'failed';
   createdAt: string;
   updatedAt: string;
@@ -17,6 +20,8 @@ export interface OverseerTaskRecord {
   taskId: string;
   agentIds: string[];
   integrationStatus: 'unassigned' | 'assigned' | 'handoff_ready' | 'integrated' | 'rejected';
+  herdrWorkspaceId?: string;
+  herdrWorkspaceLabel?: string;
   updatedAt: string;
 }
 

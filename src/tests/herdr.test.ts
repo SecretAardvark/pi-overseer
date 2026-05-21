@@ -4,49 +4,80 @@ import { defaultConfig } from '../config';
 import type { CommandRunner } from '../workspace';
 
 describe('Herdr wrapper', () => {
-  test('builds herdr agent start command with role prompt', async () => {
-    const runner = new FakeRunner([{ stdout: '{"agentId":"agent-1","workspaceId":"ws-1","paneId":"pane-1"}', stderr: '' }]);
+  test('focuses shared Herdr task workspace before starting role pane', async () => {
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
+      { stdout: '{"result":{"workspace_id":"herdr-task-1"}}', stderr: '' },
+      { stdout: '{"agentId":"agent-1","workspaceId":"herdr-task-1","paneId":"pane-1"}', stderr: '' },
+    ]);
 
     const spawned = await spawnAgent(
       {
         role: 'implementer',
         taskId: 'td-123',
-        workspacePath: '/repo/ws/td-123',
+        jjWorkspacePath: '/repo/ws/td-123',
+        herdrWorkspaceLabel: 'url health demo',
         prompt: 'Implement the feature',
         label: 'impl-td-123',
       },
       { config: defaultConfig, runner },
     );
 
-    expect(runner.calls).toHaveLength(1);
-    expect(runner.calls[0].command).toBe('herdr');
-    expect(runner.calls[0].args.slice(0, 7)).toEqual([
+    expect(runner.calls).toHaveLength(3);
+    expect(runner.calls[0]).toEqual({ command: 'herdr', args: ['workspace', 'list'], options: undefined });
+    expect(runner.calls[1]).toEqual({ command: 'herdr', args: ['workspace', 'create', '--label', 'url health demo', '--focus'], options: undefined });
+    expect(runner.calls[2].args.slice(0, 9)).toEqual([
       'agent',
       'start',
       'impl-td-123',
+      '--workspace',
+      'herdr-task-1',
       '--cwd',
       '/repo/ws/td-123',
       '--split',
       'right',
     ]);
-    expect(runner.calls[0].args).toContain('pi');
-    expect(runner.calls[0].args).toContain('--append-system-prompt');
-    expect(runner.calls[0].args.at(-1)).toBe('Implement the feature');
-    expect(spawned).toEqual({ agentId: 'agent-1', workspaceId: 'ws-1', paneId: 'pane-1' });
+    expect(runner.calls[2].args).toContain('pi');
+    expect(runner.calls[2].args).toContain('--append-system-prompt');
+    expect(runner.calls[2].args.at(-1)).toBe('Implement the feature');
+    expect(spawned).toEqual({ agentId: 'agent-1', workspaceId: 'herdr-task-1', paneId: 'pane-1' });
   });
 
-  test('role prompts include assigned role, task, workspace, denials, and handoff format', () => {
-    const prompt = buildRolePrompt({ role: 'implementer', taskId: 'td-123', workspacePath: '/repo/ws/td-123' });
+  test('multiple roles can target the same Herdr task workspace with different JJ cwd paths', async () => {
+    const listOutput = '{"result":{"type":"workspace_list","workspaces":[{"workspace_id":"herdr-task-1","label":"url health demo"}]}}';
+    const runner = new FakeRunner([
+      { stdout: listOutput, stderr: '' },
+      { stdout: '', stderr: '' },
+      { stdout: '{"agentId":"impl-1","workspaceId":"herdr-task-1","paneId":"pane-1"}', stderr: '' },
+      { stdout: listOutput, stderr: '' },
+      { stdout: '', stderr: '' },
+      { stdout: '{"agentId":"review-1","workspaceId":"herdr-task-1","paneId":"pane-2"}', stderr: '' },
+    ]);
+
+    await spawnAgent({ role: 'implementer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', prompt: 'work', label: 'impl-1' }, { config: defaultConfig, runner });
+    await spawnAgent({ role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', prompt: 'review', label: 'review-1' }, { config: defaultConfig, runner });
+
+    expect(runner.calls[1].args).toEqual(['workspace', 'focus', 'herdr-task-1']);
+    expect(runner.calls[4].args).toEqual(['workspace', 'focus', 'herdr-task-1']);
+    expect(runner.calls[2].args).toContain('herdr-task-1');
+    expect(runner.calls[5].args).toContain('herdr-task-1');
+    expect(runner.calls[2].args[runner.calls[2].args.indexOf('--cwd') + 1]).toBe('/repo/ws/impl');
+    expect(runner.calls[5].args[runner.calls[5].args.indexOf('--cwd') + 1]).toBe('/repo/ws/impl');
+  });
+
+  test('role prompts distinguish Herdr task group from JJ workspace isolation', () => {
+    const prompt = buildRolePrompt({ role: 'implementer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/td-123', herdrWorkspaceLabel: 'url health demo' });
 
     expect(prompt).toContain('Role: implementer');
     expect(prompt).toContain('Task ID: td-123');
-    expect(prompt).toContain('Allowed workspace path: /repo/ws/td-123');
+    expect(prompt).toContain('Herdr task group: url health demo');
+    expect(prompt).toContain('Assigned JJ workspace path: /repo/ws/td-123');
     expect(prompt).toContain('Denied actions');
     expect(prompt).toContain('Required handoff format');
   });
 
   test('implementer, tester, and reviewer prompts differ', () => {
-    const base = { taskId: 'td-123', workspacePath: '/repo/ws/td-123' };
+    const base = { taskId: 'td-123', jjWorkspacePath: '/repo/ws/td-123', herdrWorkspaceLabel: 'url health demo' };
 
     const implementer = buildRolePrompt({ ...base, role: 'implementer' });
     const tester = buildRolePrompt({ ...base, role: 'tester' });
@@ -62,7 +93,7 @@ describe('Herdr wrapper', () => {
     const runner = new FakeRunner([{ stdout: 'Started agent agent-7 in workspace ws-2 pane pane-9\n', stderr: '' }]);
 
     const spawned = await spawnAgent(
-      { role: 'tester', workspacePath: '/repo/ws', prompt: 'Run tests', label: 'test-1' },
+      { role: 'tester', jjWorkspacePath: '/repo/ws', herdrWorkspaceId: 'ws-2', herdrWorkspaceLabel: 'url health demo', prompt: 'Run tests', label: 'test-1' },
       { config: defaultConfig, runner },
     );
 

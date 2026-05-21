@@ -50,6 +50,7 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
         role: params.role,
         taskId: params.taskId,
         workspacePath: created.path,
+        jjWorkspacePath: created.path,
         status: 'starting',
         createdAt: now,
         updatedAt: now,
@@ -71,7 +72,10 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
     parameters: Type.Object({
       role: roleSchema,
       taskId: Type.Optional(Type.String()),
-      workspacePath: Type.String(),
+      workspacePath: Type.Optional(Type.String()),
+      jjWorkspacePath: Type.Optional(Type.String()),
+      herdrWorkspaceLabel: Type.Optional(Type.String()),
+      herdrWorkspaceId: Type.Optional(Type.String()),
       prompt: Type.String(),
       label: Type.String(),
     }),
@@ -82,6 +86,30 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
 
       const config = await loadConfig(ctx.cwd);
       const spawned = await spawnAgent(params, { config, runner });
+      const now = new Date().toISOString();
+      const jjWorkspacePath = params.jjWorkspacePath ?? params.workspacePath ?? '';
+      if (params.taskId) {
+        await upsertAgent(ctx.cwd, {
+          agentId: spawned.agentId,
+          role: params.role,
+          taskId: params.taskId,
+          workspacePath: jjWorkspacePath,
+          jjWorkspacePath,
+          herdrWorkspaceId: spawned.workspaceId,
+          herdrPaneId: spawned.paneId,
+          status: 'running',
+          createdAt: now,
+          updatedAt: now,
+        });
+        await upsertTask(ctx.cwd, {
+          taskId: params.taskId,
+          agentIds: [spawned.agentId],
+          integrationStatus: 'assigned',
+          herdrWorkspaceId: spawned.workspaceId,
+          herdrWorkspaceLabel: params.herdrWorkspaceLabel,
+          updatedAt: now,
+        });
+      }
       return textResult(`spawned agent ${spawned.agentId}`, spawned);
     },
   });

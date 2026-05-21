@@ -29,7 +29,7 @@ describe('overseer pi tools', () => {
     const result = await pi.execute('overseer_spawn_agent', {
       role: 'implementer',
       taskId: 'td-123',
-      workspacePath: '/repo/ws',
+      jjWorkspacePath: '/repo/ws',
       prompt: 'work',
       label: 'impl-1',
     });
@@ -55,10 +55,35 @@ describe('overseer pi tools', () => {
 
     expect(result.details.path).toBe(join(projectRoot, '../workspaces/td-123-impl'));
     expect(await loadAgents(projectRoot)).toEqual([
-      expect.objectContaining({ role: 'implementer', taskId: 'td-123', workspacePath: result.details.path, status: 'starting' }),
+      expect.objectContaining({ role: 'implementer', taskId: 'td-123', jjWorkspacePath: result.details.path, workspacePath: result.details.path, status: 'starting' }),
     ]);
     expect(await loadTasks(projectRoot)).toEqual([
       expect.objectContaining({ taskId: 'td-123', integrationStatus: 'assigned' }),
+    ]);
+  });
+
+  test('overseer spawn groups role agents in shared Herdr task workspace while preserving JJ cwd', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
+      { stdout: '{"result":{"workspace_id":"herdr-task-1"}}', stderr: '' },
+      { stdout: '{"agentId":"impl-1","workspaceId":"herdr-task-1","paneId":"pane-1"}', stderr: '' },
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer' });
+
+    const result = await pi.execute(
+      'overseer_spawn_agent',
+      { role: 'implementer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', prompt: 'work', label: 'impl-1' },
+      { cwd: projectRoot },
+    );
+
+    expect(result.details).toEqual(expect.objectContaining({ agentId: 'impl-1', workspaceId: 'herdr-task-1', paneId: 'pane-1' }));
+    expect(await loadAgents(projectRoot)).toEqual([
+      expect.objectContaining({ agentId: 'impl-1', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceId: 'herdr-task-1', herdrPaneId: 'pane-1' }),
+    ]);
+    expect(await loadTasks(projectRoot)).toEqual([
+      expect.objectContaining({ taskId: 'td-123', herdrWorkspaceId: 'herdr-task-1', herdrWorkspaceLabel: 'url health demo' }),
     ]);
   });
 

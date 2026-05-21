@@ -4,7 +4,11 @@ import type { CommandRunner } from './workspace';
 export interface SpawnAgentArgs {
   role: OverseerRole;
   taskId?: string;
-  workspacePath: string;
+  /** @deprecated use jjWorkspacePath */
+  workspacePath?: string;
+  jjWorkspacePath?: string;
+  herdrWorkspaceLabel?: string;
+  herdrWorkspaceId?: string;
   prompt: string;
   label: string;
 }
@@ -21,13 +25,24 @@ export interface HerdrContext {
 }
 
 export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promise<SpawnedHerdrAgent> {
-  const rolePrompt = buildRolePrompt({ role: args.role, taskId: args.taskId, workspacePath: args.workspacePath });
+  const jjWorkspacePath = args.jjWorkspacePath ?? args.workspacePath;
+  if (!jjWorkspacePath) throw new Error('jjWorkspacePath is required');
+
+  const herdrWorkspaceId = args.herdrWorkspaceId ?? (await focusOrCreateHerdrWorkspace(args, ctx));
+  const rolePrompt = buildRolePrompt({
+    role: args.role,
+    taskId: args.taskId,
+    jjWorkspacePath,
+    herdrWorkspaceLabel: args.herdrWorkspaceLabel,
+  });
   const result = await ctx.runner.run(ctx.config.herdr.command, [
     'agent',
     'start',
     args.label,
+    '--workspace',
+    herdrWorkspaceId,
     '--cwd',
-    args.workspacePath,
+    jjWorkspacePath,
     '--split',
     'right',
     '--',
@@ -37,28 +52,75 @@ export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promi
     args.prompt,
   ]);
 
-  return parseHerdrOutput(result.stdout);
+  return { workspaceId: herdrWorkspaceId, ...parseHerdrOutput(result.stdout) };
 }
 
-export function buildRolePrompt(args: { role: OverseerRole; taskId?: string; workspacePath: string }): string {
+export function buildRolePrompt(args: {
+  role: OverseerRole;
+  taskId?: string;
+  /** @deprecated use jjWorkspacePath */
+  workspacePath?: string;
+  jjWorkspacePath?: string;
+  herdrWorkspaceLabel?: string;
+}): string {
+  const jjWorkspacePath = args.jjWorkspacePath ?? args.workspacePath ?? 'unassigned';
   const responsibility = roleResponsibility(args.role);
   return [
     'You are a pi-overseer worker agent.',
     `Role: ${args.role}`,
     `Task ID: ${args.taskId ?? 'unassigned'}`,
-    `Allowed workspace path: ${args.workspacePath}`,
+    `Herdr task group: ${args.herdrWorkspaceLabel ?? args.taskId ?? 'unassigned'}`,
+    `Assigned JJ workspace path: ${jjWorkspacePath}`,
     '',
     'Responsibilities:',
     `- ${responsibility}`,
-    '- Work only inside the assigned workspace unless explicitly instructed by the overseer.',
+    '- Treat Herdr as the shared task dashboard with other role panes.',
+    '- Treat the assigned JJ workspace as the filesystem/source-control isolation boundary.',
+    '- Work only inside the assigned JJ workspace unless explicitly instructed by the overseer.',
     '',
     'Denied actions:',
     '- Do not push, publish, merge PRs, delete remote resources, approve tasks, close tasks, move shared bookmarks, or delete workspaces.',
-    '- Do not modify files outside the allowed workspace path.',
+    '- Do not modify files outside the assigned JJ workspace path.',
     '',
     'Required handoff format:',
-    '- When done, provide taskId, role, workspacePath, status, summary, changedFiles, tests with evidence, risks, and integrationNotes.',
+    '- When done, provide taskId, role, workspacePath (the assigned JJ workspace path), status, summary, changedFiles, tests with evidence, risks, and integrationNotes.',
   ].join('\n');
+}
+
+async function focusOrCreateHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrContext): Promise<string> {
+  const label = args.herdrWorkspaceLabel ?? args.taskId ?? args.label;
+  const listed = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'list']);
+  const existingId = findWorkspaceIdByLabel(listed.stdout, label);
+  if (existingId) {
+    await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'focus', existingId]);
+    return existingId;
+  }
+
+  const created = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'create', '--label', label, '--focus']);
+  return parseHerdrWorkspaceId(created.stdout) ?? label;
+}
+
+function findWorkspaceIdByLabel(output: string, label: string): string | undefined {
+  try {
+    const parsed = JSON.parse(output) as {
+      result?: { workspaces?: Array<{ workspace_id?: string; workspaceId?: string; id?: string; label?: string }> };
+      workspaces?: Array<{ workspace_id?: string; workspaceId?: string; id?: string; label?: string }>;
+    };
+    const workspaces = parsed.result?.workspaces ?? parsed.workspaces ?? [];
+    const match = workspaces.find((workspace) => workspace.label === label);
+    return match?.workspace_id ?? match?.workspaceId ?? match?.id;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseHerdrWorkspaceId(output: string): string | undefined {
+  try {
+    const parsed = JSON.parse(output) as { workspaceId?: string; workspace_id?: string; id?: string; result?: { workspaceId?: string; workspace_id?: string; id?: string } };
+    return parsed.workspaceId ?? parsed.workspace_id ?? parsed.id ?? parsed.result?.workspaceId ?? parsed.result?.workspace_id ?? parsed.result?.id;
+  } catch {
+    return output.match(/workspace\s+([a-zA-Z0-9-]+)/)?.[1];
+  }
 }
 
 function roleResponsibility(role: OverseerRole): string {
