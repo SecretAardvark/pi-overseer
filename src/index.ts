@@ -1,9 +1,8 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isToolCallEventType } from '@earendil-works/pi-coding-agent';
-import { mkdir, appendFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { loadConfig } from './config';
 import { evaluateCommand } from './command-policy';
+import { appendAuditEvent } from './state';
 import type { OverseerRole } from './types';
 
 export default function piOverseerExtension(pi: ExtensionAPI) {
@@ -41,8 +40,3 @@ function currentRoleForSession(defaultRole: OverseerRole): OverseerRole {
   return defaultRole;
 }
 
-async function appendAuditEvent(projectRoot: string, event: Record<string, unknown>): Promise<void> {
-  const dir = join(projectRoot, '.pi', 'overseer');
-  await mkdir(dir, { recursive: true });
-  await appendFile(join(dir, 'events.jsonl'), `${JSON.stringify(event)}\n`);
-}
