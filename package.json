@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "url-health": "bun src/url-health.ts"
   },
   "keywords": [
     "pi-package"
