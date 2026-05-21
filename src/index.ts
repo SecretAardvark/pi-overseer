@@ -2,12 +2,14 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isToolCallEventType } from '@earendil-works/pi-coding-agent';
 import { loadConfig } from './config';
 import { evaluateCommand } from './command-policy';
+import { registerOverseerCommands } from './commands';
 import { appendAuditEvent } from './state';
 import { registerOverseerTools } from './tools';
 import type { OverseerRole } from './types';
 
 export default function piOverseerExtension(pi: ExtensionAPI) {
   registerOverseerTools(pi);
+  registerOverseerCommands(pi);
 
   pi.on('tool_call', async (event, ctx) => {
     if (!isToolCallEventType('bash', event)) return;
