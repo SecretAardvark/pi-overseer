@@ -4,6 +4,7 @@ import { loadConfig } from './config';
 import { evaluateCommand } from './command-policy';
 import { registerOverseerCommands } from './commands';
 import { appendAuditEvent } from './state';
+import { refreshOverseerStatus } from './status';
 import { registerOverseerTools } from './tools';
 import type { OverseerRole } from './types';
 
@@ -27,13 +28,19 @@ export default function piOverseerExtension(pi: ExtensionAPI) {
         reason: decision.reason,
         timestamp: new Date().toISOString(),
       });
+      await refreshOverseerStatus(ctx, role);
       return { block: true, reason: decision.reason };
     }
   });
 
   pi.on('session_start', async (_event, ctx) => {
     const config = await loadConfig(ctx.cwd);
-    ctx.ui.setStatus('overseer', `role: ${currentRoleForSession(config.defaultRole)}`);
+    await refreshOverseerStatus(ctx, currentRoleForSession(config.defaultRole));
+  });
+
+  pi.on('tool_execution_end', async (_event, ctx) => {
+    const config = await loadConfig(ctx.cwd);
+    await refreshOverseerStatus(ctx, currentRoleForSession(config.defaultRole));
   });
 }
 
