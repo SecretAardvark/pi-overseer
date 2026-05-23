@@ -1,3 +1,4 @@
 .todos/
 node_modules/
 .pi/overseer/
+.sidecar/

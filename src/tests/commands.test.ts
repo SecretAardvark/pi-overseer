@@ -20,7 +20,7 @@ describe('overseer slash commands', () => {
     ]);
   });
 
-  test('/overseer dashboard shows role and active agents', async () => {
+  test('/overseer dashboard activates policy and shows role/agents', async () => {
     const cwd = await makeTempDir();
     await saveAgents(cwd, [
       {
@@ -34,10 +34,13 @@ describe('overseer slash commands', () => {
       },
     ]);
     const pi = new FakePi();
-    registerOverseerCommands(pi as never, { getRole: () => 'overseer' });
+    let activated = false;
+    registerOverseerCommands(pi as never, { getRole: () => 'overseer', activatePolicy: () => (activated = true), isPolicyEnabled: () => activated });
 
     await pi.run('overseer', '', cwd);
 
+    expect(activated).toBe(true);
+    expect(pi.notifications.at(-1)?.message).toContain('policy: active');
     expect(pi.notifications.at(-1)?.message).toContain('role: overseer');
     expect(pi.notifications.at(-1)?.message).toContain('impl-1');
   });

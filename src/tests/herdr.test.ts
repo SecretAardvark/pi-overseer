@@ -25,7 +25,7 @@ describe('Herdr wrapper', () => {
 
     expect(runner.calls).toHaveLength(3);
     expect(runner.calls[0]).toEqual({ command: 'herdr', args: ['workspace', 'list'], options: undefined });
-    expect(runner.calls[1]).toEqual({ command: 'herdr', args: ['workspace', 'create', '--label', 'url health demo', '--focus'], options: undefined });
+    expect(runner.calls[1]).toEqual({ command: 'herdr', args: ['workspace', 'create', '--cwd', '/repo/ws/td-123', '--label', 'url health demo', '--focus'], options: undefined });
     expect(runner.calls[2].args.slice(0, 9)).toEqual([
       'agent',
       'start',
@@ -37,10 +37,49 @@ describe('Herdr wrapper', () => {
       '--split',
       'right',
     ]);
+    expect(runner.calls[2].args).toContain('env');
+    expect(runner.calls[2].args).toContain('PI_OVERSEER_ROLE=implementer');
+    expect(runner.calls[2].args).toContain('PI_OVERSEER_ENABLED=1');
     expect(runner.calls[2].args).toContain('pi');
     expect(runner.calls[2].args).toContain('--append-system-prompt');
     expect(runner.calls[2].args.at(-1)).toBe('Implement the feature');
     expect(spawned).toEqual({ agentId: 'agent-1', workspaceId: 'herdr-task-1', paneId: 'pane-1' });
+  });
+
+  test('uses nested Herdr create response workspace id, not the top-level cli command id', async () => {
+    const runner = new FakeRunner([
+      { stdout: '{"id":"cli:workspace:list","result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
+      { stdout: '{"id":"cli:workspace:create","result":{"workspace":{"workspace_id":"w-real","label":"td-f53c1d"}}}', stderr: '' },
+      { stdout: '{"agentId":"review-1","workspaceId":"w-real","paneId":"pane-1"}', stderr: '' },
+    ]);
+
+    await spawnAgent(
+      { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', prompt: 'review', label: 'review backend-ready baseline' },
+      { config: defaultConfig, runner },
+    );
+
+    const startArgs = runner.calls[2].args;
+    expect(startArgs).not.toContain('cli:workspace:create');
+    expect(startArgs[startArgs.indexOf('--workspace') + 1]).toBe('w-real');
+    expect(startArgs[startArgs.indexOf('--cwd') + 1]).toBe('/home/ch4d/dev/js/FlowForge');
+  });
+
+  test('cleans up a newly created Herdr workspace if agent start fails', async () => {
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
+      { stdout: '{"result":{"workspace":{"workspace_id":"w-cleanup"}}}', stderr: '' },
+      new Error('agent placement failed'),
+      { stdout: '', stderr: '' },
+    ]);
+
+    await expect(
+      spawnAgent(
+        { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', prompt: 'review', label: 'review backend-ready baseline' },
+        { config: defaultConfig, runner },
+      ),
+    ).rejects.toThrow('agent placement failed');
+
+    expect(runner.calls.at(-1)).toEqual({ command: 'herdr', args: ['workspace', 'close', 'w-cleanup'], options: undefined });
   });
 
   test('multiple roles can target the same Herdr task workspace with different JJ cwd paths', async () => {
@@ -104,10 +143,12 @@ describe('Herdr wrapper', () => {
 class FakeRunner implements CommandRunner {
   calls: Array<{ command: string; args: string[]; options?: { cwd?: string } }> = [];
 
-  constructor(private responses: Array<{ stdout: string; stderr: string }>) {}
+  constructor(private responses: Array<{ stdout: string; stderr: string } | Error>) {}
 
   async run(command: string, args: string[], options?: { cwd?: string }): Promise<{ stdout: string; stderr: string }> {
     this.calls.push({ command, args, options });
-    return this.responses.shift() ?? { stdout: '', stderr: '' };
+    const response = this.responses.shift() ?? { stdout: '', stderr: '' };
+    if (response instanceof Error) throw response;
+    return response;
   }
 }

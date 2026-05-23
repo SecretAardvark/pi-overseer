@@ -7,18 +7,23 @@ import type { OverseerRole } from './types';
 export interface CommandRegistrationOptions {
   getRole?: () => OverseerRole;
   getRevision?: (cwd: string) => Promise<string>;
+  activatePolicy?: () => void;
+  isPolicyEnabled?: () => boolean;
 }
 
 export function registerOverseerCommands(pi: ExtensionAPI, options: CommandRegistrationOptions = {}): void {
   const getRole = options.getRole ?? getCurrentRole;
   const getRevision = options.getRevision ?? (async () => 'unknown');
+  const activatePolicy = options.activatePolicy ?? (() => {});
+  const isPolicyEnabled = options.isPolicyEnabled ?? (() => false);
 
   pi.registerCommand('overseer', {
     description: 'Show overseer dashboard',
     handler: async (_args, ctx) => {
+      activatePolicy();
       const role = getRole();
       const agents = await loadAgents(ctx.cwd);
-      const lines = [`role: ${role}`, 'active agents:'];
+      const lines = [`policy: ${isPolicyEnabled() ? 'active' : 'inactive'}`, `role: ${role}`, 'active agents:'];
       for (const agent of agents) lines.push(`${agent.agentId} ${agent.role} ${agent.taskId ?? '-'} ${agent.workspacePath} ${agent.status}`);
       ctx.ui.notify(lines.join('\n'), 'info');
     },

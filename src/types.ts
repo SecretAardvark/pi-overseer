@@ -19,6 +19,7 @@ export interface RolePolicy {
 export interface OverseerConfig {
   version: 1;
   defaultRole: OverseerRole;
+  enabledByDefault: boolean;
   roles: Record<OverseerRole, RolePolicy>;
   herdr: {
     command: string;

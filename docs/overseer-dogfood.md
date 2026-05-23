@@ -15,11 +15,13 @@ Alternative quick test:
 pi -e ./src/index.ts
 ```
 
-Set a role explicitly when needed:
+By default, loading the extension is passive: role defaults to `overseer`, but bash policy enforcement is inactive until you run `/overseer` or set `PI_OVERSEER_ENABLED=1`.
+
+Set a role or force policy explicitly when needed:
 
 ```bash
 PI_OVERSEER_ROLE=overseer pi -e ./src/index.ts
-PI_OVERSEER_ROLE=implementer pi -e ./src/index.ts
+PI_OVERSEER_ROLE=implementer PI_OVERSEER_ENABLED=1 pi -e ./src/index.ts
 ```
 
 ## First Run

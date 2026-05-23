@@ -24,35 +24,53 @@ export interface HerdrContext {
   runner: CommandRunner;
 }
 
+interface ResolvedHerdrWorkspace {
+  workspaceId: string;
+  created: boolean;
+}
+
 export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promise<SpawnedHerdrAgent> {
   const jjWorkspacePath = args.jjWorkspacePath ?? args.workspacePath;
   if (!jjWorkspacePath) throw new Error('jjWorkspacePath is required');
 
-  const herdrWorkspaceId = args.herdrWorkspaceId ?? (await focusOrCreateHerdrWorkspace(args, ctx));
+  const herdrWorkspace = args.herdrWorkspaceId
+    ? { workspaceId: args.herdrWorkspaceId, created: false }
+    : await focusOrCreateHerdrWorkspace(args, ctx, jjWorkspacePath);
   const rolePrompt = buildRolePrompt({
     role: args.role,
     taskId: args.taskId,
     jjWorkspacePath,
     herdrWorkspaceLabel: args.herdrWorkspaceLabel,
   });
-  const result = await ctx.runner.run(ctx.config.herdr.command, [
-    'agent',
-    'start',
-    args.label,
-    '--workspace',
-    herdrWorkspaceId,
-    '--cwd',
-    jjWorkspacePath,
-    '--split',
-    'right',
-    '--',
-    'pi',
-    '--append-system-prompt',
-    rolePrompt,
-    args.prompt,
-  ]);
 
-  return { workspaceId: herdrWorkspaceId, ...parseHerdrOutput(result.stdout) };
+  try {
+    const result = await ctx.runner.run(ctx.config.herdr.command, [
+      'agent',
+      'start',
+      args.label,
+      '--workspace',
+      herdrWorkspace.workspaceId,
+      '--cwd',
+      jjWorkspacePath,
+      '--split',
+      'right',
+      '--',
+      'env',
+      `PI_OVERSEER_ROLE=${args.role}`,
+      'PI_OVERSEER_ENABLED=1',
+      'pi',
+      '--append-system-prompt',
+      rolePrompt,
+      args.prompt,
+    ]);
+
+    return { workspaceId: herdrWorkspace.workspaceId, ...parseHerdrOutput(result.stdout) };
+  } catch (error) {
+    if (herdrWorkspace.created) {
+      await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'close', herdrWorkspace.workspaceId]);
+    }
+    throw error;
+  }
 }
 
 export function buildRolePrompt(args: {
@@ -87,17 +105,17 @@ export function buildRolePrompt(args: {
   ].join('\n');
 }
 
-async function focusOrCreateHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrContext): Promise<string> {
+async function focusOrCreateHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrContext, cwd: string): Promise<ResolvedHerdrWorkspace> {
   const label = args.herdrWorkspaceLabel ?? args.taskId ?? args.label;
   const listed = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'list']);
   const existingId = findWorkspaceIdByLabel(listed.stdout, label);
   if (existingId) {
     await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'focus', existingId]);
-    return existingId;
+    return { workspaceId: existingId, created: false };
   }
 
-  const created = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'create', '--label', label, '--focus']);
-  return parseHerdrWorkspaceId(created.stdout) ?? label;
+  const created = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'create', '--cwd', cwd, '--label', label, '--focus']);
+  return { workspaceId: parseHerdrWorkspaceId(created.stdout) ?? label, created: true };
 }
 
 function findWorkspaceIdByLabel(output: string, label: string): string | undefined {
@@ -116,8 +134,28 @@ function findWorkspaceIdByLabel(output: string, label: string): string | undefin
 
 function parseHerdrWorkspaceId(output: string): string | undefined {
   try {
-    const parsed = JSON.parse(output) as { workspaceId?: string; workspace_id?: string; id?: string; result?: { workspaceId?: string; workspace_id?: string; id?: string } };
-    return parsed.workspaceId ?? parsed.workspace_id ?? parsed.id ?? parsed.result?.workspaceId ?? parsed.result?.workspace_id ?? parsed.result?.id;
+    const parsed = JSON.parse(output) as {
+      workspaceId?: string;
+      workspace_id?: string;
+      result?: {
+        workspaceId?: string;
+        workspace_id?: string;
+        workspace?: { workspace_id?: string; workspaceId?: string; id?: string };
+      };
+      workspace?: { workspace_id?: string; workspaceId?: string; id?: string };
+    };
+    return (
+      parsed.workspaceId ??
+      parsed.workspace_id ??
+      parsed.workspace?.workspace_id ??
+      parsed.workspace?.workspaceId ??
+      parsed.workspace?.id ??
+      parsed.result?.workspaceId ??
+      parsed.result?.workspace_id ??
+      parsed.result?.workspace?.workspace_id ??
+      parsed.result?.workspace?.workspaceId ??
+      parsed.result?.workspace?.id
+    );
   } catch {
     return output.match(/workspace\s+([a-zA-Z0-9-]+)/)?.[1];
   }

@@ -7,7 +7,8 @@ const roleSet = new Set<string>(overseerRoles);
 
 export const defaultConfig: OverseerConfig = {
   version: 1,
-  defaultRole: 'implementer',
+  defaultRole: 'overseer',
+  enabledByDefault: false,
   roles: {
     overseer: {
       role: 'overseer',
@@ -91,6 +92,9 @@ function mergeConfig(overlay: unknown): OverseerConfig {
 
   if ('defaultRole' in overlay) {
     config.defaultRole = parseRole(overlay.defaultRole);
+  }
+  if ('enabledByDefault' in overlay) {
+    config.enabledByDefault = Boolean(overlay.enabledByDefault);
   }
 
   if (isObject(overlay.herdr)) config.herdr = { ...config.herdr, ...overlay.herdr };
