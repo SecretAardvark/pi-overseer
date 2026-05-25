@@ -12,6 +12,7 @@ import type { OverseerRole } from './types';
 export interface ToolRegistrationOptions {
   runner?: CommandRunner;
   getRole?: () => OverseerRole;
+  env?: Pick<NodeJS.ProcessEnv, 'HERDR_ENV'>;
 }
 
 const roleSchema = Type.Union([
@@ -85,7 +86,7 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
       if (denial) return denial;
 
       const config = await loadConfig(ctx.cwd);
-      const spawned = await spawnAgent(params, { config, runner });
+      const spawned = await spawnAgent(params, { config, runner, env: options.env });
       const now = new Date().toISOString();
       const jjWorkspacePath = params.jjWorkspacePath ?? params.workspacePath ?? '';
       if (params.taskId) {
@@ -120,7 +121,7 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
     description: 'List recorded overseer agents',
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      const agents = await loadAgents(ctx.cwd);
+      const agents = await refreshAgentStatuses(ctx.cwd, await loadAgents(ctx.cwd), runner);
       return textResult(JSON.stringify(agents, null, 2), { agents });
     },
   });
@@ -194,6 +195,54 @@ function requireOverseer(role: OverseerRole, action: string) {
 
 function deny(reason: string) {
   return textResult(`denied: ${reason}`, { allow: false, reason });
+}
+
+async function refreshAgentStatuses(projectRoot: string, agents: OverseerAgentRecord[], runner: CommandRunner): Promise<OverseerAgentRecord[]> {
+  if (agents.length === 0) return agents;
+  let panesById: Map<string, string>;
+  try {
+    const result = await runner.run('herdr', ['pane', 'list']);
+    panesById = parsePaneStatuses(result.stdout);
+  } catch {
+    return agents;
+  }
+
+  let changed = false;
+  const now = new Date().toISOString();
+  const refreshed = agents.map((agent) => {
+    const paneId = agent.herdrPaneId ?? agent.agentId;
+    const herdrStatus = panesById.get(paneId);
+    const status = mapHerdrStatus(herdrStatus, agent.status);
+    if (status === agent.status) return agent;
+    changed = true;
+    return { ...agent, status, updatedAt: now };
+  });
+  if (changed) await saveAgents(projectRoot, refreshed);
+  return refreshed;
+}
+
+function parsePaneStatuses(output: string): Map<string, string> {
+  try {
+    const parsed = JSON.parse(output) as {
+      result?: { panes?: Array<{ pane_id?: string; paneId?: string; agent_status?: string; agentStatus?: string }> };
+      panes?: Array<{ pane_id?: string; paneId?: string; agent_status?: string; agentStatus?: string }>;
+    };
+    const panes = parsed.result?.panes ?? parsed.panes ?? [];
+    return new Map(panes.flatMap((pane) => {
+      const id = pane.pane_id ?? pane.paneId;
+      const status = pane.agent_status ?? pane.agentStatus;
+      return id && status ? [[id, status] as const] : [];
+    }));
+  } catch {
+    return new Map();
+  }
+}
+
+function mapHerdrStatus(herdrStatus: string | undefined, fallback: OverseerAgentRecord['status']): OverseerAgentRecord['status'] {
+  if (herdrStatus === 'idle' || herdrStatus === 'done') return 'done';
+  if (herdrStatus === 'working') return 'running';
+  if (herdrStatus === 'blocked') return 'blocked';
+  return fallback;
 }
 
 function textResult(text: string, details: Record<string, unknown>) {

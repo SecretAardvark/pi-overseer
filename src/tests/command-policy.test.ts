@@ -10,11 +10,21 @@ describe('command policy evaluation', () => {
     if (!decision.allow) expect(decision.reason).toContain('push');
   });
 
-  test('implementer cannot approve tasks', () => {
-    const decision = evaluateCommand('implementer', 'td approve td-123', defaultConfig);
+  test('all worker roles can access td usage', () => {
+    for (const role of ['implementer', 'tester', 'reviewer', 'researcher'] as const) {
+      expect(evaluateCommand(role, 'td usage --new-session', defaultConfig)).toEqual({ allow: true });
+    }
+  });
+
+  test('reviewer can approve tasks', () => {
+    expect(evaluateCommand('reviewer', 'td approve td-123', defaultConfig)).toEqual({ allow: true });
+  });
+
+  test('non-overseer roles cannot close tasks', () => {
+    const decision = evaluateCommand('implementer', 'td close td-123', defaultConfig);
 
     expect(decision.allow).toBe(false);
-    if (!decision.allow) expect(decision.reason).toContain('approve');
+    if (!decision.allow) expect(decision.reason).toContain('close');
   });
 
   test('tester cannot write outside writable roots', () => {

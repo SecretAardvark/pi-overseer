@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { registerOverseerTools } from '../tools';
-import { loadAgents, loadTasks } from '../state';
+import { loadAgents, loadTasks, saveAgents } from '../state';
 import { defaultConfig } from '../config';
 import type { CommandRunner } from '../workspace';
 
@@ -70,7 +70,7 @@ describe('overseer pi tools', () => {
       { stdout: '{"result":{"workspace_id":"herdr-task-1"}}', stderr: '' },
       { stdout: '{"agentId":"impl-1","workspaceId":"herdr-task-1","paneId":"pane-1"}', stderr: '' },
     ]);
-    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer' });
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
 
     const result = await pi.execute(
       'overseer_spawn_agent',
@@ -84,6 +84,62 @@ describe('overseer pi tools', () => {
     ]);
     expect(await loadTasks(projectRoot)).toEqual([
       expect.objectContaining({ taskId: 'td-123', herdrWorkspaceId: 'herdr-task-1', herdrWorkspaceLabel: 'url health demo' }),
+    ]);
+  });
+
+  test('agent status refresh maps idle Herdr pane to done', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"panes":[{"pane_id":"pane-review","workspace_id":"w-current","agent_status":"idle"}]}}', stderr: '' },
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+    await saveAgents(projectRoot, [
+      {
+        agentId: 'pane-review',
+        role: 'reviewer',
+        taskId: 'mock-overseer-spawn-test',
+        workspacePath: '/home/ch4d/dev/js/FlowForge',
+        jjWorkspacePath: '/home/ch4d/dev/js/FlowForge',
+        herdrWorkspaceId: 'w-current',
+        herdrPaneId: 'pane-review',
+        status: 'running',
+        createdAt: '2026-05-23T00:00:00.000Z',
+        updatedAt: '2026-05-23T00:00:00.000Z',
+      },
+    ]);
+
+    const result = await pi.execute('overseer_agent_status', {}, { cwd: projectRoot });
+
+    expect(result.details.agents).toEqual([expect.objectContaining({ agentId: 'pane-review', status: 'done' })]);
+    expect(await loadAgents(projectRoot)).toEqual([expect.objectContaining({ agentId: 'pane-review', status: 'done' })]);
+  });
+
+  test('overseer spawn inside Herdr records real pane/workspace ids from nested Herdr output', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"panes":[{"pane_id":"coordinator","focused":true,"workspace_id":"w-current"}]}}', stderr: '' },
+      { stdout: '{"id":"cli:agent:start","result":{"agent":{"name":"mock overseer spawn test","pane_id":"pane-review","workspace_id":"w-current","agent_status":"working","cwd":"/home/ch4d/dev/js/FlowForge"}}}', stderr: '' },
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: { HERDR_ENV: '1' } });
+
+    await pi.execute(
+      'overseer_spawn_agent',
+      { role: 'reviewer', taskId: 'mock-overseer-spawn-test', workspacePath: '/home/ch4d/dev/js/FlowForge', label: 'mock overseer spawn test', prompt: 'report cwd' },
+      { cwd: projectRoot },
+    );
+
+    expect(await loadAgents(projectRoot)).toEqual([
+      expect.objectContaining({
+        agentId: 'pane-review',
+        role: 'reviewer',
+        taskId: 'mock-overseer-spawn-test',
+        jjWorkspacePath: '/home/ch4d/dev/js/FlowForge',
+        herdrWorkspaceId: 'w-current',
+        herdrPaneId: 'pane-review',
+        status: 'running',
+      }),
     ]);
   });
 

@@ -9,6 +9,7 @@ export interface SpawnAgentArgs {
   jjWorkspacePath?: string;
   herdrWorkspaceLabel?: string;
   herdrWorkspaceId?: string;
+  placement?: 'current-workspace' | 'new-workspace';
   prompt: string;
   label: string;
 }
@@ -17,11 +18,13 @@ export interface SpawnedHerdrAgent {
   agentId: string;
   workspaceId?: string;
   paneId?: string;
+  status?: string;
 }
 
 export interface HerdrContext {
   config: OverseerConfig;
   runner: CommandRunner;
+  env?: Pick<NodeJS.ProcessEnv, 'HERDR_ENV'>;
 }
 
 interface ResolvedHerdrWorkspace {
@@ -35,7 +38,7 @@ export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promi
 
   const herdrWorkspace = args.herdrWorkspaceId
     ? { workspaceId: args.herdrWorkspaceId, created: false }
-    : await focusOrCreateHerdrWorkspace(args, ctx, jjWorkspacePath);
+    : await resolveHerdrWorkspace(args, ctx, jjWorkspacePath);
   const rolePrompt = buildRolePrompt({
     role: args.role,
     taskId: args.taskId,
@@ -105,6 +108,22 @@ export function buildRolePrompt(args: {
   ].join('\n');
 }
 
+async function resolveHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrContext, cwd: string): Promise<ResolvedHerdrWorkspace> {
+  if (args.placement === 'new-workspace') return focusOrCreateHerdrWorkspace(args, ctx, cwd);
+
+  if ((ctx.env ?? process.env).HERDR_ENV === '1') {
+    const currentWorkspaceId = await getCurrentHerdrWorkspaceId(ctx);
+    if (currentWorkspaceId) return { workspaceId: currentWorkspaceId, created: false };
+  }
+
+  return focusOrCreateHerdrWorkspace(args, ctx, cwd);
+}
+
+async function getCurrentHerdrWorkspaceId(ctx: HerdrContext): Promise<string | undefined> {
+  const panes = await ctx.runner.run(ctx.config.herdr.command, ['pane', 'list']);
+  return parseFocusedPaneWorkspaceId(panes.stdout);
+}
+
 async function focusOrCreateHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrContext, cwd: string): Promise<ResolvedHerdrWorkspace> {
   const label = args.herdrWorkspaceLabel ?? args.taskId ?? args.label;
   const listed = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'list']);
@@ -116,6 +135,20 @@ async function focusOrCreateHerdrWorkspace(args: SpawnAgentArgs, ctx: HerdrConte
 
   const created = await ctx.runner.run(ctx.config.herdr.command, ['workspace', 'create', '--cwd', cwd, '--label', label, '--focus']);
   return { workspaceId: parseHerdrWorkspaceId(created.stdout) ?? label, created: true };
+}
+
+function parseFocusedPaneWorkspaceId(output: string): string | undefined {
+  try {
+    const parsed = JSON.parse(output) as {
+      result?: { panes?: Array<{ focused?: boolean; workspace_id?: string; workspaceId?: string }> };
+      panes?: Array<{ focused?: boolean; workspace_id?: string; workspaceId?: string }>;
+    };
+    const panes = parsed.result?.panes ?? parsed.panes ?? [];
+    const focused = panes.find((pane) => pane.focused);
+    return focused?.workspace_id ?? focused?.workspaceId;
+  } catch {
+    return undefined;
+  }
 }
 
 function findWorkspaceIdByLabel(output: string, label: string): string | undefined {
@@ -178,13 +211,25 @@ function roleResponsibility(role: OverseerRole): string {
 
 function parseHerdrOutput(output: string): SpawnedHerdrAgent {
   try {
-    const parsed = JSON.parse(output) as Partial<SpawnedHerdrAgent>;
+    const parsed = JSON.parse(output) as Partial<SpawnedHerdrAgent> & {
+      result?: { agent?: { name?: string; pane_id?: string; paneId?: string; workspace_id?: string; workspaceId?: string; agent_status?: string; status?: string } };
+    };
     if (typeof parsed.agentId === 'string') {
       return {
         agentId: parsed.agentId,
         workspaceId: parsed.workspaceId,
         paneId: parsed.paneId,
       };
+    }
+    const agent = parsed.result?.agent;
+    const paneId = agent?.pane_id ?? agent?.paneId;
+    if (agent && paneId) {
+      return {
+        agentId: paneId,
+        workspaceId: agent.workspace_id ?? agent.workspaceId,
+        paneId,
+        status: agent.agent_status ?? agent.status,
+      } as SpawnedHerdrAgent;
     }
   } catch {
     // Fall through to best-effort text parsing.

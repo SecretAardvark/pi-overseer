@@ -53,7 +53,7 @@ PI_OVERSEER_ROLE=implementer PI_OVERSEER_ENABLED=1 pi -e ./src/index.ts
 
 ## Recovery
 
-- Herdr workspaces should group all panes for one overseer task (for example, one `url health demo` Herdr workspace with overseer/implementer/tester/reviewer splits). JJ workspaces remain the filesystem isolation boundary for implementers.
+- By default, `overseer_spawn_agent` launched from inside Herdr opens subagents in the current Herdr workspace as new panes/splits. Use `placement: "new-workspace"` only when you explicitly want a separate Herdr workspace. JJ workspaces remain the filesystem isolation boundary for implementers.
 - If Herdr dies, inspect `.pi/overseer/agents.json` to find assigned JJ workspace paths, Herdr pane IDs, and task IDs.
 - If a JJ workspace is stale, the overseer should rebase, abandon, or recreate it; workers should not delete shared workspace state.
 - If a worker loses context, relaunch it with the task ID, workspace path, and required handoff format.
