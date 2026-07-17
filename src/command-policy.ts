@@ -13,6 +13,15 @@ const externalSideEffectPatterns = [
   'bun publish *',
 ];
 
+const uninspectableWrapperPatterns = [
+  'bash -c *',
+  'sh -c *',
+  'zsh -c *',
+  'dash -c *',
+  'eval *',
+  'xargs *',
+];
+
 export async function handleBashCommandPolicy(args: {
   projectRoot: string;
   role: OverseerRole;
@@ -22,25 +31,42 @@ export async function handleBashCommandPolicy(args: {
   return evaluateCommand(args.role, args.command, args.config ?? defaultConfig);
 }
 
+export function splitCommandSegments(command: string): string[] {
+  // Best-effort split on shell sequencing operators. Quote-aware parsing is
+  // intentionally out of scope: splitting inside a quoted string can only
+  // over-block (fail closed), never under-block.
+  return command
+    .split(/&&|\|\||[;|\n]/)
+    .map(normalizeCommand)
+    .filter((segment) => segment.length > 0);
+}
+
 export function evaluateCommand(
   role: OverseerRole,
   command: string,
   config: OverseerConfig = defaultConfig,
 ): CommandDecision {
   const normalized = normalizeCommand(command);
+  const segments = splitCommandSegments(command);
   const policy = config.roles[role];
 
-  if (policy.requiresHumanApprovalForExternalEffects && matchesAny(externalSideEffectPatterns, normalized)) {
-    if (role === 'overseer' && policy.canPush) {
+  if (policy.requiresHumanApprovalForExternalEffects && role === 'overseer' && policy.canPush) {
+    const needsApproval = segments.some(
+      (segment) =>
+        matchesAny(externalSideEffectPatterns, segment) || matchesAny(uninspectableWrapperPatterns, segment),
+    );
+    if (needsApproval) {
       return {
         allow: false,
-        reason: 'external side-effect command requires human approval',
+        reason: 'external side-effect or uninspectable shell command requires human approval',
         requiresHumanApproval: true,
       };
     }
   }
 
-  const deniedPattern = policy.deniedCommands.find((pattern) => matchesPattern(pattern, normalized));
+  const deniedPattern = policy.deniedCommands.find((pattern) =>
+    segments.some((segment) => matchesPattern(pattern, segment)),
+  );
   if (deniedPattern) {
     return { allow: false, reason: deniedReason(deniedPattern) };
   }
@@ -49,7 +75,7 @@ export function evaluateCommand(
     return { allow: false, reason: 'command writes files but role has no writable root' };
   }
 
-  if (matchesAny(policy.allowedCommands, normalized)) return { allow: true };
+  if (segments.every((segment) => matchesAny(policy.allowedCommands, segment))) return { allow: true };
 
   return { allow: false, reason: `command is not allowed for role ${role}` };
 }
@@ -68,7 +94,7 @@ function matchesPattern(pattern: string, command: string): boolean {
   if (!normalizedPattern.endsWith('*')) return command === normalizedPattern;
 
   const prefix = normalizedPattern.slice(0, -1);
-  return command.startsWith(prefix);
+  return command === prefix.trimEnd() || command.startsWith(prefix);
 }
 
 function looksLikeFileWrite(command: string): boolean {

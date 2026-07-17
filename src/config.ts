@@ -28,7 +28,7 @@ export const defaultConfig: OverseerConfig = {
     },
     implementer: {
       role: 'implementer',
-      allowedCommands: ['npm test *', 'npm run *', 'pnpm test *', 'bun test *', 'jj status', 'jj diff', 'jj log *', 'td *'],
+      allowedCommands: ['cd *', 'npm test *', 'npm run *', 'pnpm test *', 'bun test *', 'jj status', 'jj diff', 'jj log *', 'td *'],
       deniedCommands: ['git push *', 'jj git push *', 'td close *', 'gh pr merge *', 'gh repo delete *'],
       writableRoots: ['.'],
       allowedTdActions: ['*'],
@@ -39,7 +39,7 @@ export const defaultConfig: OverseerConfig = {
     },
     tester: {
       role: 'tester',
-      allowedCommands: ['npm test *', 'npm run test*', 'pnpm test *', 'bun test *', 'jj status', 'jj diff', 'td *'],
+      allowedCommands: ['cd *', 'npm test *', 'npm run test*', 'pnpm test *', 'bun test *', 'jj status', 'jj diff', 'td *'],
       deniedCommands: ['git push *', 'jj git push *', 'td close *', 'gh pr merge *'],
       writableRoots: [],
       allowedTdActions: ['*'],
@@ -50,7 +50,7 @@ export const defaultConfig: OverseerConfig = {
     },
     reviewer: {
       role: 'reviewer',
-      allowedCommands: ['jj status', 'jj diff *', 'jj show *', 'jj log *', 'td *'],
+      allowedCommands: ['cd *', 'jj status', 'jj diff *', 'jj show *', 'jj log *', 'td *'],
       deniedCommands: ['git push *', 'jj git push *', 'td close *', 'gh pr merge *'],
       writableRoots: [],
       allowedTdActions: ['*'],
@@ -61,7 +61,7 @@ export const defaultConfig: OverseerConfig = {
     },
     researcher: {
       role: 'researcher',
-      allowedCommands: ['rg *', 'find *', 'ls *', 'jj status', 'jj log *', 'td *'],
+      allowedCommands: ['cd *', 'rg *', 'find *', 'ls *', 'jj status', 'jj log *', 'td *'],
       deniedCommands: ['git push *', 'jj git push *', 'td close *', 'gh pr merge *'],
       writableRoots: [],
       allowedTdActions: ['*'],
