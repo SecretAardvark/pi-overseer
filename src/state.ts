@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile, appendFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { OverseerRole } from './types';
+import type { OverseerRole, WorkerComplexity, WorkerEffort, WorkerHarness } from './types';
 
 export interface OverseerAgentRecord {
   agentId: string;
@@ -11,6 +11,17 @@ export interface OverseerAgentRecord {
   jjWorkspacePath?: string;
   herdrWorkspaceId?: string;
   herdrPaneId?: string;
+  complexity?: WorkerComplexity;
+  profile?: string;
+  harness?: WorkerHarness;
+  provider?: string;
+  model?: string;
+  effort?: WorkerEffort;
+  selectionReason?: string;
+  candidateRejections?: Array<{ profile: string; harness: WorkerHarness; reason: string }>;
+  workspaceMode?: 'shared' | 'isolated';
+  workspaceReason?: string;
+  launchError?: string;
   status: 'starting' | 'running' | 'blocked' | 'done' | 'failed';
   createdAt: string;
   updatedAt: string;

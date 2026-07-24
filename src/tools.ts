@@ -3,11 +3,11 @@ import { Type } from 'typebox';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { defaultConfig, loadConfig } from './config';
+import { DispatchError, dispatchWorker } from './dispatch';
 import { readHandoff } from './handoff';
-import { spawnAgent } from './herdr';
 import { loadAgents, loadTasks, saveAgents, saveTasks, type OverseerAgentRecord, type OverseerTaskRecord } from './state';
 import { createNodeCommandRunner, createWorkspace, type CommandRunner } from './workspace';
-import type { OverseerRole } from './types';
+import type { OverseerRole, WorkerComplexity } from './types';
 
 export interface ToolRegistrationOptions {
   runner?: CommandRunner;
@@ -22,6 +22,13 @@ const roleSchema = Type.Union([
   Type.Literal('reviewer'),
   Type.Literal('researcher'),
 ]);
+const complexitySchema = Type.Union([Type.Literal('low'), Type.Literal('medium'), Type.Literal('high')]);
+const harnessSchema = Type.Union([Type.Literal('pi'), Type.Literal('codex'), Type.Literal('claude'), Type.Literal('hermes')]);
+const effortSchema = Type.Union([
+  Type.Literal('off'), Type.Literal('minimal'), Type.Literal('low'), Type.Literal('medium'),
+  Type.Literal('high'), Type.Literal('xhigh'), Type.Literal('max'),
+]);
+const workspaceModeSchema = Type.Union([Type.Literal('auto'), Type.Literal('shared'), Type.Literal('isolated')]);
 
 export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistrationOptions = {}): void {
   const runner = options.runner ?? createNodeCommandRunner();
@@ -72,46 +79,113 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
     description: 'Spawn a role-based Herdr/pi agent',
     parameters: Type.Object({
       role: roleSchema,
+      complexity: complexitySchema,
       taskId: Type.Optional(Type.String()),
       workspacePath: Type.Optional(Type.String()),
       jjWorkspacePath: Type.Optional(Type.String()),
       herdrWorkspaceLabel: Type.Optional(Type.String()),
       herdrWorkspaceId: Type.Optional(Type.String()),
+      workspaceMode: Type.Optional(workspaceModeSchema),
+      mayEdit: Type.Optional(Type.Boolean()),
+      baseRev: Type.Optional(Type.String()),
+      independent: Type.Optional(Type.Boolean()),
+      profile: Type.Optional(Type.String()),
+      harness: Type.Optional(harnessSchema),
+      model: Type.Optional(Type.String()),
+      effort: Type.Optional(effortSchema),
       prompt: Type.String(),
       label: Type.String(),
     }),
+    prepareArguments(args) {
+      if (!args || typeof args !== 'object') return args;
+      const input = args as Record<string, unknown>;
+      return input.complexity === undefined ? { ...input, complexity: 'medium' } : input;
+    },
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const role = await getEffectiveRole(ctx.cwd, getRole);
       const denial = requireOverseer(role, 'spawn agents');
       if (denial) return denial;
+      if (params.role === 'overseer') throw new Error('role overseer cannot be dispatched as a worker');
 
       const config = await loadConfig(ctx.cwd);
-      const spawned = await spawnAgent(params, { config, runner, env: options.env });
+      const targetPath = params.jjWorkspacePath ?? params.workspacePath ?? ctx.cwd;
+      const mayEdit = params.mayEdit ?? params.role === 'implementer';
       const now = new Date().toISOString();
-      const jjWorkspacePath = params.jjWorkspacePath ?? params.workspacePath ?? '';
-      if (params.taskId) {
-        await upsertAgent(ctx.cwd, {
-          agentId: spawned.agentId,
+      try {
+        const result = await dispatchWorker({
           role: params.role,
+          complexity: params.complexity as WorkerComplexity,
           taskId: params.taskId,
-          workspacePath: jjWorkspacePath,
-          jjWorkspacePath,
-          herdrWorkspaceId: spawned.workspaceId,
-          herdrPaneId: spawned.paneId,
-          status: 'running',
-          createdAt: now,
-          updatedAt: now,
-        });
-        await upsertTask(ctx.cwd, {
-          taskId: params.taskId,
-          agentIds: [spawned.agentId],
-          integrationStatus: 'assigned',
-          herdrWorkspaceId: spawned.workspaceId,
+          targetPath,
+          workspaceMode: params.workspaceMode ?? config.workerSelection.workspace.defaultMode,
+          mayEdit,
+          independent: params.independent ?? false,
+          baseRev: params.baseRev ?? config.workerSelection.workspace.baseRev,
           herdrWorkspaceLabel: params.herdrWorkspaceLabel,
-          updatedAt: now,
-        });
+          herdrWorkspaceId: params.herdrWorkspaceId,
+          label: params.label,
+          prompt: params.prompt,
+          profile: params.profile,
+          harness: params.harness,
+          model: params.model,
+          effort: params.effort,
+        }, { projectRoot: ctx.cwd, config, runner, env: options.env, agents: await loadAgents(ctx.cwd) });
+        const metadata = {
+          complexity: params.complexity as WorkerComplexity,
+          profile: result.selection.profile,
+          harness: result.selection.harness,
+          provider: result.selection.provider,
+          model: result.selection.model,
+          effort: result.selection.effort,
+          selectionReason: result.selectionReason,
+          candidateRejections: result.rejections,
+          workspaceMode: result.workspace.isolated ? 'isolated' as const : 'shared' as const,
+          workspaceReason: result.workspace.reason,
+        };
+        if (params.taskId) {
+          await upsertAgent(ctx.cwd, {
+            agentId: result.spawned.agentId,
+            role: params.role,
+            taskId: params.taskId,
+            workspacePath: result.workspace.path,
+            jjWorkspacePath: result.workspace.path,
+            herdrWorkspaceId: result.spawned.workspaceId,
+            herdrPaneId: result.spawned.paneId,
+            ...metadata,
+            status: 'running',
+            createdAt: now,
+            updatedAt: now,
+          });
+          await upsertTask(ctx.cwd, {
+            taskId: params.taskId,
+            agentIds: [result.spawned.agentId],
+            integrationStatus: 'assigned',
+            herdrWorkspaceId: result.spawned.workspaceId,
+            herdrWorkspaceLabel: params.herdrWorkspaceLabel,
+            updatedAt: now,
+          });
+        }
+        return textResult(`spawned agent ${result.spawned.agentId}`, { ...result.spawned, ...metadata });
+      } catch (error) {
+        if (error instanceof DispatchError && params.taskId) {
+          await upsertAgent(ctx.cwd, {
+            agentId: `${params.role}-${params.taskId}-failed`,
+            role: params.role,
+            taskId: params.taskId,
+            workspacePath: error.workspace.path,
+            jjWorkspacePath: error.workspace.path,
+            complexity: params.complexity as WorkerComplexity,
+            candidateRejections: error.rejections,
+            workspaceMode: error.workspace.isolated ? 'isolated' : 'shared',
+            workspaceReason: error.workspace.reason,
+            launchError: error.message,
+            status: 'failed',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        throw error;
       }
-      return textResult(`spawned agent ${spawned.agentId}`, spawned);
     },
   });
 

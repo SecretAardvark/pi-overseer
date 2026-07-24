@@ -14,12 +14,13 @@ describe('overseer status UI', () => {
 
   test('builds overseer worker widget table', () => {
     const lines = buildWorkerWidget([
-      { agentId: 'impl-1', role: 'implementer', taskId: 'td-123', workspacePath: '../ws/td-123', status: 'running', createdAt: 'now', updatedAt: 'now' },
+      { agentId: 'impl-1', role: 'implementer', taskId: 'td-123', workspacePath: '../ws/td-123', harness: 'pi', model: 'openai-codex/gpt-5.6-luna', effort: 'medium', status: 'running', createdAt: 'now', updatedAt: 'now' },
       { agentId: 'test-1', role: 'tester', taskId: 'td-123', workspacePath: '../ws/td-123', status: 'failed', createdAt: 'now', updatedAt: 'now' },
     ]);
 
     expect(lines[0]).toContain('Agent');
     expect(lines[1]).toContain('impl-1');
+    expect(lines[1]).toContain('pi/luna:medium');
     expect(lines[2]).toContain('test-1');
   });
 
