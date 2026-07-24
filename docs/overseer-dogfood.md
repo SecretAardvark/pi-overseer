@@ -34,7 +34,22 @@ PI_OVERSEER_ROLE=implementer PI_OVERSEER_ENABLED=1 pi -e ./src/index.ts
   /overseer-spawn implementer td-123
   ```
 
-- [ ] Confirm a Herdr pane appears when using `overseer_spawn_agent`.
+- [ ] Call `overseer_spawn_agent` with:
+
+  ```text
+  role: implementer
+  complexity: medium
+  workspaceMode: auto
+  taskId: td-123
+  ```
+
+- [ ] Confirm a Herdr pane appears and the result explains the selected harness, model, and effort.
+- [ ] Confirm a missing preferred executable records a fallback reason.
+- [ ] Confirm clean sequential implementation shares the current JJ workspace.
+- [ ] Confirm parallel or dirty-target implementation creates a separate JJ workspace.
+- [ ] Confirm editing testers get isolated workspaces, while researchers and reviewers inspect read-only.
+- [ ] Confirm `harness`, `model`, `effort`, or `profile` can explicitly override defaults.
+- [ ] Confirm non-pi workers rely on harness permissions and neutral prompts, not overseer tools.
 - [ ] Confirm worker cannot push:
 
   ```bash
