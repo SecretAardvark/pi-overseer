@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createNodeCommandRunner, createWorkspace, listWorkspaces, workspaceStatus, cleanupWorkspace, type CommandRunner } from '../workspace';
+import { createNodeCommandRunner, createWorkspace, isWorkspaceDirty, listWorkspaces, workspaceStatus, cleanupWorkspace, type CommandRunner } from '../workspace';
 import { defaultConfig } from '../config';
 
 describe('jj workspace lifecycle', () => {
@@ -28,6 +28,11 @@ describe('jj workspace lifecycle', () => {
       { name: 'default', path: '/repo' },
       { name: 'worker', path: '/workspaces/worker' },
     ]);
+  });
+
+  test('recognizes clean and dirty JJ status output', () => {
+    expect(isWorkspaceDirty('The working copy has no changes.\n')).toBe(false);
+    expect(isWorkspaceDirty('Working copy changes:\nM src/a.ts\n')).toBe(true);
   });
 
   test('reads workspace status in target path', async () => {

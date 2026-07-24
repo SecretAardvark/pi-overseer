@@ -70,6 +70,10 @@ export async function listWorkspaces(ctx: Pick<WorkspaceContext, 'projectRoot' |
     });
 }
 
+export function isWorkspaceDirty(status: string): boolean {
+  return !status.includes('The working copy has no changes.');
+}
+
 export async function workspaceStatus(path: string, runner: CommandRunner): Promise<string> {
   const result = await runner.run('jj', ['status'], { cwd: path });
   return result.stdout;
