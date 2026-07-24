@@ -2,7 +2,8 @@ import type { OverseerConfig, OverseerRole } from './types';
 import type { CommandRunner } from './workspace';
 
 export interface SpawnAgentArgs {
-  role: OverseerRole;
+  /** @deprecated prepared commands carry harness-specific role settings */
+  role?: OverseerRole;
   taskId?: string;
   /** @deprecated use jjWorkspacePath */
   workspacePath?: string;
@@ -10,8 +11,8 @@ export interface SpawnAgentArgs {
   herdrWorkspaceLabel?: string;
   herdrWorkspaceId?: string;
   placement?: 'current-workspace' | 'new-workspace';
-  prompt: string;
   label: string;
+  command: { executable: string; args: string[] };
 }
 
 export interface SpawnedHerdrAgent {
@@ -39,13 +40,6 @@ export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promi
   const herdrWorkspace = args.herdrWorkspaceId
     ? { workspaceId: args.herdrWorkspaceId, created: false }
     : await resolveHerdrWorkspace(args, ctx, jjWorkspacePath);
-  const rolePrompt = buildRolePrompt({
-    role: args.role,
-    taskId: args.taskId,
-    jjWorkspacePath,
-    herdrWorkspaceLabel: args.herdrWorkspaceLabel,
-  });
-
   try {
     const result = await ctx.runner.run(ctx.config.herdr.command, [
       'agent',
@@ -58,13 +52,8 @@ export async function spawnAgent(args: SpawnAgentArgs, ctx: HerdrContext): Promi
       '--split',
       'right',
       '--',
-      'env',
-      `PI_OVERSEER_ROLE=${args.role}`,
-      'PI_OVERSEER_ENABLED=1',
-      'pi',
-      '--append-system-prompt',
-      rolePrompt,
-      args.prompt,
+      args.command.executable,
+      ...args.command.args,
     ]);
 
     return { workspaceId: herdrWorkspace.workspaceId, ...parseHerdrOutput(result.stdout) };
@@ -83,6 +72,7 @@ export function buildRolePrompt(args: {
   workspacePath?: string;
   jjWorkspacePath?: string;
   herdrWorkspaceLabel?: string;
+  mayEdit: boolean;
 }): string {
   const jjWorkspacePath = args.jjWorkspacePath ?? args.workspacePath ?? 'unassigned';
   const responsibility = roleResponsibility(args.role);
@@ -92,12 +82,15 @@ export function buildRolePrompt(args: {
     `Task ID: ${args.taskId ?? 'unassigned'}`,
     `Herdr task group: ${args.herdrWorkspaceLabel ?? args.taskId ?? 'unassigned'}`,
     `Assigned JJ workspace path: ${jjWorkspacePath}`,
+    `Edits allowed: ${args.mayEdit ? 'yes' : 'no'}`,
     '',
     'Responsibilities:',
     `- ${responsibility}`,
     '- Treat Herdr as the shared task dashboard with other role panes.',
     '- Treat the assigned JJ workspace as the filesystem/source-control isolation boundary.',
     '- Work only inside the assigned JJ workspace unless explicitly instructed by the overseer.',
+    '- Use the Herdr and JJ skills available in your harness.',
+    '- Do not assume pi-overseer extension tools are available.',
     '',
     'Denied actions:',
     '- Do not push, publish, merge PRs, delete remote resources, approve tasks, close tasks, move shared bookmarks, or delete workspaces.',

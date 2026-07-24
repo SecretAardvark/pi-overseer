@@ -4,6 +4,26 @@ import { defaultConfig } from '../config';
 import type { CommandRunner } from '../workspace';
 
 describe('Herdr wrapper', () => {
+  test('starts a prepared worker command in the selected Herdr pane', async () => {
+    const runner = new FakeRunner([
+      { stdout: '{"result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
+      { stdout: '{"result":{"workspace_id":"herdr-task-1"}}', stderr: '' },
+      { stdout: '{"agentId":"agent-1","workspaceId":"herdr-task-1","paneId":"pane-1"}', stderr: '' },
+    ]);
+    await spawnAgent({
+      taskId: 'td-123', jjWorkspacePath: '/repo/ws', herdrWorkspaceLabel: 'td-123', label: 'impl',
+      command: { executable: 'codex', args: ['--model', 'gpt-5.6-luna', 'work'] },
+    }, { config: defaultConfig, runner, env: {} });
+    expect(runner.calls[2].args.slice(-5)).toEqual(['--', 'codex', '--model', 'gpt-5.6-luna', 'work']);
+  });
+
+  test('generic role prompt does not mention overseer tools', () => {
+    const prompt = buildRolePrompt({ role: 'researcher', taskId: 'td-123', jjWorkspacePath: '/repo', mayEdit: false });
+    expect(prompt).toContain('Use the Herdr and JJ skills available in your harness');
+    expect(prompt).toContain('Edits allowed: no');
+    expect(prompt).not.toContain('overseer_');
+  });
+
   test('focuses shared Herdr task workspace before starting role pane', async () => {
     const runner = new FakeRunner([
       { stdout: '{"result":{"type":"workspace_list","workspaces":[]}}', stderr: '' },
@@ -17,7 +37,7 @@ describe('Herdr wrapper', () => {
         taskId: 'td-123',
         jjWorkspacePath: '/repo/ws/td-123',
         herdrWorkspaceLabel: 'url health demo',
-        prompt: 'Implement the feature',
+        command: { executable: 'pi', args: ['Implement the feature'] },
         label: 'impl-td-123',
       },
       { config: defaultConfig, runner, env: {} },
@@ -37,12 +57,7 @@ describe('Herdr wrapper', () => {
       '--split',
       'right',
     ]);
-    expect(runner.calls[2].args).toContain('env');
-    expect(runner.calls[2].args).toContain('PI_OVERSEER_ROLE=implementer');
-    expect(runner.calls[2].args).toContain('PI_OVERSEER_ENABLED=1');
-    expect(runner.calls[2].args).toContain('pi');
-    expect(runner.calls[2].args).toContain('--append-system-prompt');
-    expect(runner.calls[2].args.at(-1)).toBe('Implement the feature');
+    expect(runner.calls[2].args.slice(-3)).toEqual(['--', 'pi', 'Implement the feature']);
     expect(spawned).toEqual({ agentId: 'agent-1', workspaceId: 'herdr-task-1', paneId: 'pane-1' });
   });
 
@@ -53,7 +68,7 @@ describe('Herdr wrapper', () => {
     ]);
 
     const spawned = await spawnAgent(
-      { role: 'reviewer', taskId: 'mock-overseer-spawn-test', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', prompt: 'review', label: 'mock overseer spawn test' },
+      { role: 'reviewer', taskId: 'mock-overseer-spawn-test', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', command: { executable: 'pi', args: ['review'] }, label: 'mock overseer spawn test' },
       { config: defaultConfig, runner, env: { HERDR_ENV: '1' } },
     );
 
@@ -72,7 +87,7 @@ describe('Herdr wrapper', () => {
     ]);
 
     await spawnAgent(
-      { role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws', placement: 'new-workspace', herdrWorkspaceLabel: 'td-123', prompt: 'review', label: 'reviewer' },
+      { role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws', placement: 'new-workspace', herdrWorkspaceLabel: 'td-123', command: { executable: 'pi', args: ['review'] }, label: 'reviewer' },
       { config: defaultConfig, runner, env: { HERDR_ENV: '1' } },
     );
 
@@ -84,7 +99,7 @@ describe('Herdr wrapper', () => {
     const runner = new FakeRunner([{ stdout: '{"agentId":"agent-1","workspaceId":"w-explicit","paneId":"pane-1"}', stderr: '' }]);
 
     await spawnAgent(
-      { role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws', herdrWorkspaceId: 'w-explicit', placement: 'new-workspace', prompt: 'review', label: 'reviewer' },
+      { role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws', herdrWorkspaceId: 'w-explicit', placement: 'new-workspace', command: { executable: 'pi', args: ['review'] }, label: 'reviewer' },
       { config: defaultConfig, runner, env: { HERDR_ENV: '1' } },
     );
 
@@ -100,7 +115,7 @@ describe('Herdr wrapper', () => {
     ]);
 
     await spawnAgent(
-      { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', prompt: 'review', label: 'review backend-ready baseline' },
+      { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', command: { executable: 'pi', args: ['review'] }, label: 'review backend-ready baseline' },
       { config: defaultConfig, runner, env: {} },
     );
 
@@ -120,7 +135,7 @@ describe('Herdr wrapper', () => {
 
     await expect(
       spawnAgent(
-        { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', prompt: 'review', label: 'review backend-ready baseline' },
+        { role: 'reviewer', taskId: 'td-f53c1d', jjWorkspacePath: '/home/ch4d/dev/js/FlowForge', herdrWorkspaceLabel: 'td-f53c1d', command: { executable: 'pi', args: ['review'] }, label: 'review backend-ready baseline' },
         { config: defaultConfig, runner, env: {} },
       ),
     ).rejects.toThrow('agent placement failed');
@@ -139,8 +154,8 @@ describe('Herdr wrapper', () => {
       { stdout: '{"agentId":"review-1","workspaceId":"herdr-task-1","paneId":"pane-2"}', stderr: '' },
     ]);
 
-    await spawnAgent({ role: 'implementer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', prompt: 'work', label: 'impl-1' }, { config: defaultConfig, runner, env: {} });
-    await spawnAgent({ role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', prompt: 'review', label: 'review-1' }, { config: defaultConfig, runner, env: {} });
+    await spawnAgent({ role: 'implementer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', command: { executable: 'pi', args: ['work'] }, label: 'impl-1' }, { config: defaultConfig, runner, env: {} });
+    await spawnAgent({ role: 'reviewer', taskId: 'td-123', jjWorkspacePath: '/repo/ws/impl', herdrWorkspaceLabel: 'url health demo', command: { executable: 'pi', args: ['review'] }, label: 'review-1' }, { config: defaultConfig, runner, env: {} });
 
     expect(runner.calls[1].args).toEqual(['workspace', 'focus', 'herdr-task-1']);
     expect(runner.calls[4].args).toEqual(['workspace', 'focus', 'herdr-task-1']);
@@ -178,7 +193,7 @@ describe('Herdr wrapper', () => {
     const runner = new FakeRunner([{ stdout: 'Started agent agent-7 in workspace ws-2 pane pane-9\n', stderr: '' }]);
 
     const spawned = await spawnAgent(
-      { role: 'tester', jjWorkspacePath: '/repo/ws', herdrWorkspaceId: 'ws-2', herdrWorkspaceLabel: 'url health demo', prompt: 'Run tests', label: 'test-1' },
+      { role: 'tester', jjWorkspacePath: '/repo/ws', herdrWorkspaceId: 'ws-2', herdrWorkspaceLabel: 'url health demo', command: { executable: 'pi', args: ['Run tests'] }, label: 'test-1' },
       { config: defaultConfig, runner },
     );
 
