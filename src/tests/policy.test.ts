@@ -11,6 +11,38 @@ describe('overseer policy config', () => {
     await expect(loadConfig(dir)).resolves.toEqual(defaultConfig);
   });
 
+  test('worker selection has balanced multi-harness defaults', () => {
+    expect(defaultConfig.workerSelection.assignments.implementer.medium[0]).toBe('codex-luna-medium');
+    expect(defaultConfig.workerSelection.assignments.researcher.low[0]).toBe('hermes-fast');
+    expect(defaultConfig.workerSelection.assignments.reviewer.high[0]).toBe('claude-opus-high');
+    expect(defaultConfig.workerSelection.executables).toEqual({
+      pi: 'pi', codex: 'codex', claude: 'claude', hermes: 'hermes',
+    });
+  });
+
+  test('project config replaces one assignment without erasing defaults', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, {
+      workerSelection: {
+        assignments: { implementer: { medium: ['pi-luna-medium'] } },
+        executables: { codex: 'codex-nightly' },
+      },
+    });
+
+    const config = await loadConfig(dir);
+    expect(config.workerSelection.assignments.implementer.medium).toEqual(['pi-luna-medium']);
+    expect(config.workerSelection.assignments.reviewer.high).toEqual(['claude-opus-high', 'pi-sol-high']);
+    expect(config.workerSelection.executables.codex).toBe('codex-nightly');
+  });
+
+  test('unknown profile references fail during config load', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, {
+      workerSelection: { assignments: { tester: { low: ['missing-profile'] } } },
+    });
+    await expect(loadConfig(dir)).rejects.toThrow('Unknown worker profile: missing-profile');
+  });
+
   test('project config overlays defaults', async () => {
     const dir = await makeTempDir();
     await writeProjectConfig(dir, {

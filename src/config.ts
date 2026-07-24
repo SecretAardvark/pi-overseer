@@ -69,6 +69,42 @@ export const defaultConfig: OverseerConfig = {
   herdr: { command: 'herdr' },
   jj: { workspaceRoot: '../workspaces', integrationBookmark: 'main' },
   td: { command: 'td' },
+  workerSelection: {
+    executables: { pi: 'pi', codex: 'codex', claude: 'claude', hermes: 'hermes' },
+    profiles: {
+      'pi-luna-medium': { harness: 'pi', model: 'openai-codex/gpt-5.6-luna', effort: 'medium' },
+      'pi-sol-high': { harness: 'pi', model: 'openai-codex/gpt-5.6-sol', effort: 'high' },
+      'codex-luna-medium': { harness: 'codex', model: 'gpt-5.6-luna', effort: 'medium' },
+      'codex-sol-high': { harness: 'codex', model: 'gpt-5.6-sol', effort: 'high' },
+      'claude-sonnet-medium': { harness: 'claude', model: 'sonnet', effort: 'medium' },
+      'claude-sonnet-high': { harness: 'claude', model: 'sonnet', effort: 'high' },
+      'claude-opus-high': { harness: 'claude', model: 'opus', effort: 'high' },
+      'hermes-fast': { harness: 'hermes', effort: 'low' },
+    },
+    assignments: {
+      implementer: {
+        low: ['pi-luna-medium', 'codex-luna-medium'],
+        medium: ['codex-luna-medium', 'pi-luna-medium'],
+        high: ['codex-sol-high', 'pi-sol-high'],
+      },
+      researcher: {
+        low: ['hermes-fast', 'claude-sonnet-medium'],
+        medium: ['claude-sonnet-medium', 'pi-luna-medium'],
+        high: ['pi-sol-high', 'claude-opus-high'],
+      },
+      tester: {
+        low: ['hermes-fast', 'pi-luna-medium'],
+        medium: ['codex-luna-medium', 'pi-luna-medium'],
+        high: ['codex-sol-high', 'pi-sol-high'],
+      },
+      reviewer: {
+        low: ['claude-sonnet-medium', 'pi-luna-medium'],
+        medium: ['claude-sonnet-high', 'pi-sol-high'],
+        high: ['claude-opus-high', 'pi-sol-high'],
+      },
+    },
+    workspace: { defaultMode: 'auto', baseRev: '@' },
+  },
 };
 
 export async function loadConfig(projectRoot: string): Promise<OverseerConfig> {
@@ -101,6 +137,29 @@ function mergeConfig(overlay: unknown): OverseerConfig {
   if (isObject(overlay.jj)) config.jj = { ...config.jj, ...overlay.jj };
   if (isObject(overlay.td)) config.td = { ...config.td, ...overlay.td };
 
+  if (isObject(overlay.workerSelection)) {
+    const selection = overlay.workerSelection;
+    if (isObject(selection.executables)) {
+      config.workerSelection.executables = { ...config.workerSelection.executables, ...selection.executables };
+    }
+    if (isObject(selection.profiles)) {
+      config.workerSelection.profiles = { ...config.workerSelection.profiles, ...selection.profiles } as typeof config.workerSelection.profiles;
+    }
+    if (isObject(selection.workspace)) {
+      config.workerSelection.workspace = { ...config.workerSelection.workspace, ...selection.workspace };
+    }
+    if (isObject(selection.assignments)) {
+      for (const [role, complexities] of Object.entries(selection.assignments)) {
+        if (role === 'overseer' || !roleSet.has(role) || !isObject(complexities)) continue;
+        const workerRole = role as Exclude<OverseerRole, 'overseer'>;
+        config.workerSelection.assignments[workerRole] = {
+          ...config.workerSelection.assignments[workerRole],
+          ...complexities,
+        } as typeof config.workerSelection.assignments[typeof workerRole];
+      }
+    }
+  }
+
   if (isObject(overlay.roles)) {
     for (const [roleName, roleOverlay] of Object.entries(overlay.roles)) {
       const role = parseRole(roleName);
@@ -110,7 +169,19 @@ function mergeConfig(overlay: unknown): OverseerConfig {
     }
   }
 
+  validateWorkerSelection(config);
   return config;
+}
+
+function validateWorkerSelection(config: OverseerConfig): void {
+  for (const assignments of Object.values(config.workerSelection.assignments)) {
+    for (const profiles of Object.values(assignments)) {
+      if (profiles.length === 0) throw new Error('Worker assignment must contain at least one profile');
+      for (const profile of profiles) {
+        if (!config.workerSelection.profiles[profile]) throw new Error(`Unknown worker profile: ${profile}`);
+      }
+    }
+  }
 }
 
 function parseRole(value: unknown): OverseerRole {
