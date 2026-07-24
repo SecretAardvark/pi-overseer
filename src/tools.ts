@@ -3,9 +3,9 @@ import { Type } from 'typebox';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { defaultConfig, loadConfig } from './config';
-import { DispatchError, dispatchWorker } from './dispatch';
+import { canonicalWorkspacePath, DispatchError, dispatchWorker } from './dispatch';
 import { readHandoff } from './handoff';
-import { loadAgents, loadTasks, saveAgents, saveTasks, type OverseerAgentRecord, type OverseerTaskRecord } from './state';
+import { loadAgents, saveAgents, updateAgents, updateTasks, withStateLock, type OverseerAgentRecord, type OverseerTaskRecord } from './state';
 import { createNodeCommandRunner, createWorkspace, type CommandRunner } from './workspace';
 import type { OverseerRole, WorkerComplexity } from './types';
 
@@ -108,9 +108,40 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
       if (params.role === 'overseer') throw new Error('role overseer cannot be dispatched as a worker');
 
       const config = await loadConfig(ctx.cwd);
-      const targetPath = params.jjWorkspacePath ?? params.workspacePath ?? ctx.cwd;
+      const targetPath = await canonicalWorkspacePath(params.jjWorkspacePath ?? params.workspacePath ?? ctx.cwd, ctx.cwd);
       const mayEdit = params.mayEdit ?? params.role === 'implementer';
       const now = new Date().toISOString();
+      const provisionalId = `provisional-${params.role}-${stableId(params.taskId ?? params.label)}`;
+      const lockKey = ctx.cwd;
+      const existingAgents = await withStateLock(lockKey, async () => {
+        const agents = await loadAgents(ctx.cwd);
+        const previous = agents.find((agent) => agent.agentId === provisionalId);
+        const reservation: OverseerAgentRecord = {
+          agentId: provisionalId,
+          role: params.role,
+          taskId: params.taskId,
+          workspacePath: targetPath,
+          jjWorkspacePath: targetPath,
+          mayEdit,
+          complexity: params.complexity as WorkerComplexity,
+          status: 'starting',
+          createdAt: previous?.createdAt ?? now,
+          updatedAt: now,
+        };
+        await saveAgents(ctx.cwd, [...agents.filter((agent) => agent.agentId !== provisionalId), reservation]);
+        return agents;
+      });
+
+      const patchReservation = (patch: Partial<OverseerAgentRecord>) => withStateLock(lockKey, async () => {
+        const agents = await loadAgents(ctx.cwd);
+        const reservation = agents.find((agent) => agent.agentId === provisionalId);
+        if (!reservation) return;
+        await saveAgents(ctx.cwd, [
+          ...agents.filter((agent) => agent.agentId !== provisionalId),
+          { ...reservation, ...patch, agentId: provisionalId, updatedAt: new Date().toISOString() },
+        ]);
+      });
+
       try {
         const result = await dispatchWorker({
           role: params.role,
@@ -129,8 +160,41 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
           harness: params.harness,
           model: params.model,
           effort: params.effort,
-        }, { projectRoot: ctx.cwd, config, runner, env: options.env, agents: await loadAgents(ctx.cwd) });
+        }, {
+          projectRoot: ctx.cwd,
+          config,
+          runner,
+          env: options.env,
+          agents: existingAgents,
+          lifecycle: {
+            async onWorkspacePrepared(workspace) {
+              await patchReservation({
+                workspacePath: workspace.path,
+                jjWorkspacePath: workspace.path,
+                workspaceMode: workspace.isolated ? 'isolated' : 'shared',
+                workspaceReason: workspace.reason,
+                workspaceChangeId: workspace.changeId,
+                workspaceBaseRev: workspace.baseRev,
+              });
+            },
+            async onAgentSpawned(spawned, selection, rejections) {
+              await patchReservation({
+                herdrWorkspaceId: spawned.workspaceId,
+                herdrPaneId: spawned.paneId,
+                profile: selection.profile,
+                harness: selection.harness,
+                provider: selection.provider,
+                model: selection.model,
+                effort: selection.effort,
+                selectionReason: selection.reason,
+                candidateRejections: rejections,
+                status: 'running',
+              });
+            },
+          },
+        });
         const metadata = {
+          mayEdit,
           complexity: params.complexity as WorkerComplexity,
           profile: result.selection.profile,
           harness: result.selection.harness,
@@ -141,9 +205,14 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
           candidateRejections: result.rejections,
           workspaceMode: result.workspace.isolated ? 'isolated' as const : 'shared' as const,
           workspaceReason: result.workspace.reason,
+          workspaceChangeId: result.workspace.changeId,
+          workspaceBaseRev: result.workspace.baseRev,
         };
-        if (params.taskId) {
-          await upsertAgent(ctx.cwd, {
+        await withStateLock(lockKey, async () => {
+          const agents = await loadAgents(ctx.cwd);
+          const reservation = agents.find((agent) => agent.agentId === provisionalId);
+          const finalAgent: OverseerAgentRecord = {
+            ...reservation!,
             agentId: result.spawned.agentId,
             role: params.role,
             taskId: params.taskId,
@@ -153,9 +222,15 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
             herdrPaneId: result.spawned.paneId,
             ...metadata,
             status: 'running',
-            createdAt: now,
-            updatedAt: now,
-          });
+            createdAt: reservation?.createdAt ?? now,
+            updatedAt: new Date().toISOString(),
+          };
+          await saveAgents(ctx.cwd, [
+            ...agents.filter((agent) => agent.agentId !== provisionalId && agent.agentId !== result.spawned.agentId),
+            finalAgent,
+          ]);
+        });
+        if (params.taskId) {
           await upsertTask(ctx.cwd, {
             taskId: params.taskId,
             agentIds: [result.spawned.agentId],
@@ -167,23 +242,19 @@ export function registerOverseerTools(pi: ExtensionAPI, options: ToolRegistratio
         }
         return textResult(`spawned agent ${result.spawned.agentId}`, { ...result.spawned, ...metadata });
       } catch (error) {
-        if (error instanceof DispatchError && params.taskId) {
-          await upsertAgent(ctx.cwd, {
-            agentId: `${params.role}-${params.taskId}-failed`,
-            role: params.role,
-            taskId: params.taskId,
+        await patchReservation({
+          ...(error instanceof DispatchError ? {
             workspacePath: error.workspace.path,
             jjWorkspacePath: error.workspace.path,
-            complexity: params.complexity as WorkerComplexity,
             candidateRejections: error.rejections,
             workspaceMode: error.workspace.isolated ? 'isolated' : 'shared',
             workspaceReason: error.workspace.reason,
-            launchError: error.message,
-            status: 'failed',
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
+            workspaceChangeId: error.workspace.changeId,
+            workspaceBaseRev: error.workspace.baseRev,
+          } : {}),
+          launchError: error instanceof Error ? error.message : String(error),
+          status: 'failed',
+        });
         throw error;
       }
     },
@@ -244,23 +315,29 @@ export function getCurrentRole(): OverseerRole {
   return defaultConfig.defaultRole;
 }
 
+function stableId(value: string): string {
+  return value.replace(/[^a-zA-Z0-9._-]/g, '-');
+}
+
 async function upsertAgent(projectRoot: string, agent: OverseerAgentRecord): Promise<void> {
-  const agents = (await loadAgents(projectRoot)).filter((existing) => existing.agentId !== agent.agentId);
-  agents.push(agent);
-  await saveAgents(projectRoot, agents);
+  await updateAgents(projectRoot, (agents) => [
+    ...agents.filter((existing) => existing.agentId !== agent.agentId),
+    agent,
+  ]);
 }
 
 async function upsertTask(projectRoot: string, task: OverseerTaskRecord): Promise<void> {
-  const tasks = await loadTasks(projectRoot);
-  const existing = tasks.find((candidate) => candidate.taskId === task.taskId);
-  if (existing) {
-    existing.agentIds = Array.from(new Set([...existing.agentIds, ...task.agentIds]));
-    existing.integrationStatus = task.integrationStatus;
-    existing.updatedAt = task.updatedAt;
-  } else {
-    tasks.push(task);
-  }
-  await saveTasks(projectRoot, tasks);
+  await updateTasks(projectRoot, (tasks) => {
+    const existing = tasks.find((candidate) => candidate.taskId === task.taskId);
+    if (existing) {
+      existing.agentIds = Array.from(new Set([...existing.agentIds, ...task.agentIds]));
+      existing.integrationStatus = task.integrationStatus;
+      existing.updatedAt = task.updatedAt;
+    } else {
+      tasks.push(task);
+    }
+    return tasks;
+  });
 }
 
 function requireOverseer(role: OverseerRole, action: string) {
@@ -291,7 +368,13 @@ async function refreshAgentStatuses(projectRoot: string, agents: OverseerAgentRe
     changed = true;
     return { ...agent, status, updatedAt: now };
   });
-  if (changed) await saveAgents(projectRoot, refreshed);
+  if (changed) {
+    await updateAgents(projectRoot, (current) => current.map((agent) => {
+      const paneId = agent.herdrPaneId ?? agent.agentId;
+      const status = mapHerdrStatus(panesById.get(paneId), agent.status);
+      return status === agent.status ? agent : { ...agent, status, updatedAt: now };
+    }));
+  }
   return refreshed;
 }
 

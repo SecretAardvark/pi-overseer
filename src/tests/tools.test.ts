@@ -169,9 +169,124 @@ describe('overseer pi tools', () => {
       harness: 'pi', model: 'openai-codex/gpt-5.6-luna', effort: 'medium', workspaceMode: 'shared',
     }));
     expect(await loadAgents(projectRoot)).toEqual([expect.objectContaining({
-      complexity: 'medium', harness: 'pi', model: 'openai-codex/gpt-5.6-luna', effort: 'medium',
+      complexity: 'medium', mayEdit: true, harness: 'pi', model: 'openai-codex/gpt-5.6-luna', effort: 'medium',
       workspaceMode: 'shared', selectionReason: expect.any(String),
     })]);
+  });
+
+  test('spawn persists a canonical target workspace path', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: 'The working copy has no changes.\n', stderr: '' },
+      new Error('not found'),
+      { stdout: '/usr/bin/pi\n', stderr: '' },
+      { stdout: '{"result":{"workspaces":[]}}', stderr: '' },
+      { stdout: '{"result":{"workspace_id":"w-1"}}', stderr: '' },
+      { stdout: '{"agentId":"a-1","paneId":"p-1","workspaceId":"w-1"}', stderr: '' },
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+
+    await pi.execute('overseer_spawn_agent', {
+      role: 'implementer', complexity: 'medium', taskId: 'td-canonical',
+      jjWorkspacePath: `${projectRoot}/alias/..`, prompt: 'work', label: 'impl-canonical',
+    }, { cwd: projectRoot });
+
+    expect(await loadAgents(projectRoot)).toEqual([expect.objectContaining({
+      workspacePath: projectRoot, jjWorkspacePath: projectRoot,
+    })]);
+  });
+
+  test('concurrent mutating spawns reserve target before workspace decisions', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new ConcurrentSpawnRunner();
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+
+    const spawn = (taskId: string) => pi.execute('overseer_spawn_agent', {
+      role: 'implementer', complexity: 'medium', taskId,
+      jjWorkspacePath: projectRoot, herdrWorkspaceId: 'w-existing', prompt: 'work', label: taskId,
+    }, { cwd: projectRoot });
+    const results = await Promise.all([spawn('td-one'), spawn('td-two')]);
+
+    expect(results.map((result) => result.details.workspaceMode).sort()).toEqual(['isolated', 'shared']);
+    expect(runner.calls.filter((call) => call.command === 'jj' && call.args.slice(0, 2).join(' ') === 'workspace add')).toHaveLength(1);
+    expect(await loadAgents(projectRoot)).toEqual([
+      expect.objectContaining({ mayEdit: true, status: 'running' }),
+      expect.objectContaining({ mayEdit: true, status: 'running' }),
+    ]);
+    expect((await loadTasks(projectRoot)).map((task) => task.taskId).sort()).toEqual(['td-one', 'td-two']);
+  });
+
+  test('concurrent spawn state updates across targets do not overwrite each other', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new ConcurrentSpawnRunner();
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+
+    const spawn = (taskId: string, target: string) => pi.execute('overseer_spawn_agent', {
+      role: 'implementer', complexity: 'medium', taskId,
+      jjWorkspacePath: target, herdrWorkspaceId: 'w-existing', prompt: 'work', label: taskId,
+    }, { cwd: projectRoot });
+    await Promise.all([
+      spawn('td-left', `${projectRoot}/left`),
+      spawn('td-right', `${projectRoot}/right`),
+    ]);
+
+    expect((await loadAgents(projectRoot)).map((agent) => agent.taskId).sort()).toEqual(['td-left', 'td-right']);
+  });
+
+  test('failed taskless spawn retains isolated workspace under stable provisional id', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: 'The working copy has no changes.\n', stderr: '' },
+      { stdout: 'default: abc /repo\n', stderr: '' },
+      { stdout: '', stderr: '' },
+      { stdout: 'Working copy now at: newid\n', stderr: '' },
+      new Error('codex missing'),
+      new Error('pi missing'),
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+
+    await expect(pi.execute('overseer_spawn_agent', {
+      role: 'implementer', complexity: 'medium', workspaceMode: 'isolated',
+      jjWorkspacePath: projectRoot, prompt: 'work', label: 'impl no task',
+    }, { cwd: projectRoot })).rejects.toThrow('Unable to launch');
+
+    expect(await loadAgents(projectRoot)).toEqual([expect.objectContaining({
+      agentId: 'provisional-implementer-impl-no-task',
+      mayEdit: true,
+      status: 'failed',
+      workspaceMode: 'isolated',
+      jjWorkspacePath: expect.stringContaining('impl-no-task-implementer'),
+    })]);
+  });
+
+  test('jj new failure retains the partially added isolated workspace for recovery', async () => {
+    const projectRoot = await makeTempDir();
+    const pi = new FakePi();
+    const runner = new FakeRunner([
+      { stdout: 'The working copy has no changes.\n', stderr: '' },
+      { stdout: 'default: abc /repo\n', stderr: '' },
+      { stdout: '', stderr: '' },
+      new Error('jj new failed'),
+    ]);
+    registerOverseerTools(pi as never, { runner, getRole: () => 'overseer', env: {} });
+
+    await expect(pi.execute('overseer_spawn_agent', {
+      role: 'implementer', complexity: 'medium', workspaceMode: 'isolated', baseRev: '@-',
+      jjWorkspacePath: projectRoot, prompt: 'work', label: 'partial workspace',
+    }, { cwd: projectRoot })).rejects.toThrow('jj new failed');
+
+    expect(await loadAgents(projectRoot)).toEqual([expect.objectContaining({
+      status: 'failed',
+      workspaceMode: 'isolated',
+      workspaceReason: 'explicit isolated mode',
+      workspaceBaseRev: '@-',
+      jjWorkspacePath: expect.stringContaining('partial-workspace-implementer'),
+    })]);
+    expect(runner.calls.some((call) => call.args.includes('forget'))).toBe(false);
   });
 
   test('legacy stored tool args default to medium complexity', () => {
@@ -207,6 +322,32 @@ class FakePi {
     const tool = this.tools.find((candidate) => candidate.name === name);
     const prepared = tool.prepareArguments ? tool.prepareArguments(params) : params;
     return tool.execute('call-1', prepared, undefined, undefined, { ...ctx, ui: { notify() {} } });
+  }
+}
+
+class ConcurrentSpawnRunner implements CommandRunner {
+  calls: Array<{ command: string; args: string[]; options?: { cwd?: string } }> = [];
+  private statusCalls = 0;
+  private agentStarts = 0;
+
+  async run(command: string, args: string[], options?: { cwd?: string }): Promise<{ stdout: string; stderr: string }> {
+    this.calls.push({ command, args, options });
+    if (command === 'jj' && args[0] === 'status') {
+      this.statusCalls += 1;
+      if (this.statusCalls === 1) await Bun.sleep(20);
+      return { stdout: 'The working copy has no changes.\n', stderr: '' };
+    }
+    if (command === 'jj' && args.slice(0, 2).join(' ') === 'workspace list') {
+      return { stdout: 'default: abc /repo\n', stderr: '' };
+    }
+    if (command === 'jj' && args[0] === 'workspace' && args[1] === 'add') return { stdout: '', stderr: '' };
+    if (command === 'jj' && args[0] === 'new') return { stdout: 'Working copy now at: isolated-change\n', stderr: '' };
+    if (command === 'which') return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' };
+    if (command === 'herdr' && args[0] === 'agent') {
+      this.agentStarts += 1;
+      return { stdout: JSON.stringify({ agentId: `agent-${this.agentStarts}`, paneId: `pane-${this.agentStarts}`, workspaceId: 'w-existing' }), stderr: '' };
+    }
+    throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   }
 }
 

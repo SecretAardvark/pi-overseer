@@ -30,6 +30,26 @@ describe('worker selection', () => {
     )).toThrow('model is required');
   });
 
+  test('model-only override patches only the primary configured profile as exact', () => {
+    const result = resolveWorkerCandidates(
+      { role: 'implementer', complexity: 'medium', model: 'local-luna' },
+      defaultConfig.workerSelection,
+    );
+    expect(result).toEqual([expect.objectContaining({
+      profile: 'codex-luna-medium', harness: 'codex', model: 'local-luna', exact: true,
+    })]);
+  });
+
+  test('effort-only override patches only the primary configured profile as exact', () => {
+    const result = resolveWorkerCandidates(
+      { role: 'reviewer', complexity: 'high', effort: 'high' },
+      defaultConfig.workerSelection,
+    );
+    expect(result).toEqual([expect.objectContaining({
+      profile: 'claude-opus-high', harness: 'claude', effort: 'high', exact: true,
+    })]);
+  });
+
   test('exact override produces one non-fallback candidate', () => {
     const result = resolveWorkerCandidates(
       { role: 'reviewer', complexity: 'high', harness: 'claude', model: 'opus', effort: 'xhigh' },

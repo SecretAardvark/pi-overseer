@@ -35,6 +35,36 @@ describe('overseer policy config', () => {
     expect(config.workerSelection.executables.codex).toBe('codex-nightly');
   });
 
+  test('malformed worker executable fails during config load', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, { workerSelection: { executables: { codex: 42 } } });
+    await expect(loadConfig(dir)).rejects.toThrow('Invalid worker executable: codex');
+  });
+
+  test('malformed worker profile fails during config load', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, { workerSelection: { profiles: { broken: { harness: 'wizard', effort: 'medium' } } } });
+    await expect(loadConfig(dir)).rejects.toThrow('Invalid worker profile: broken');
+  });
+
+  test.each(['off', 'minimal'])('Claude profile rejects unsupported %s effort during config load', async (effort) => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, { workerSelection: { profiles: { broken: { harness: 'claude', model: 'opus', effort } } } });
+    await expect(loadConfig(dir)).rejects.toThrow(`Claude does not support effort ${effort}`);
+  });
+
+  test('malformed assignment shape fails during config load', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, { workerSelection: { assignments: { tester: { low: 'hermes-fast' } } } });
+    await expect(loadConfig(dir)).rejects.toThrow('Invalid worker assignment: tester/low');
+  });
+
+  test('malformed workspace policy fails during config load', async () => {
+    const dir = await makeTempDir();
+    await writeProjectConfig(dir, { workerSelection: { workspace: { defaultMode: 'sometimes' } } });
+    await expect(loadConfig(dir)).rejects.toThrow('Invalid worker workspace defaultMode');
+  });
+
   test('unknown profile references fail during config load', async () => {
     const dir = await makeTempDir();
     await writeProjectConfig(dir, {

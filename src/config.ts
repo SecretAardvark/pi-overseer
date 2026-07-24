@@ -4,6 +4,11 @@ import type { OverseerConfig, OverseerRole, RolePolicy } from './types';
 
 export const overseerRoles = ['overseer', 'implementer', 'tester', 'reviewer', 'researcher'] as const;
 const roleSet = new Set<string>(overseerRoles);
+const workerRoles = new Set(['implementer', 'tester', 'reviewer', 'researcher']);
+const complexities = new Set(['low', 'medium', 'high']);
+const harnesses = new Set(['pi', 'codex', 'claude', 'hermes']);
+const efforts = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const workspaceModes = new Set(['auto', 'shared', 'isolated']);
 
 export const defaultConfig: OverseerConfig = {
   version: 1,
@@ -137,6 +142,7 @@ function mergeConfig(overlay: unknown): OverseerConfig {
   if (isObject(overlay.jj)) config.jj = { ...config.jj, ...overlay.jj };
   if (isObject(overlay.td)) config.td = { ...config.td, ...overlay.td };
 
+  if ('workerSelection' in overlay) validateWorkerSelectionOverlay(overlay.workerSelection);
   if (isObject(overlay.workerSelection)) {
     const selection = overlay.workerSelection;
     if (isObject(selection.executables)) {
@@ -173,10 +179,72 @@ function mergeConfig(overlay: unknown): OverseerConfig {
   return config;
 }
 
+function validateWorkerSelectionOverlay(value: unknown): void {
+  if (!isObject(value)) throw new Error('Invalid workerSelection config');
+  if ('executables' in value) {
+    if (!isObject(value.executables)) throw new Error('Invalid worker executables');
+    for (const [harness, executable] of Object.entries(value.executables)) {
+      if (!harnesses.has(harness) || typeof executable !== 'string' || executable.length === 0) {
+        throw new Error(`Invalid worker executable: ${harness}`);
+      }
+    }
+  }
+  if ('profiles' in value) {
+    if (!isObject(value.profiles)) throw new Error('Invalid worker profiles');
+    for (const [name, profile] of Object.entries(value.profiles)) validateWorkerProfile(name, profile);
+  }
+  if ('assignments' in value) {
+    if (!isObject(value.assignments)) throw new Error('Invalid worker assignments');
+    for (const [role, assignments] of Object.entries(value.assignments)) {
+      if (!workerRoles.has(role) || !isObject(assignments)) throw new Error(`Invalid worker assignment role: ${role}`);
+      for (const [complexity, profiles] of Object.entries(assignments)) {
+        if (!complexities.has(complexity) || !Array.isArray(profiles) || profiles.length === 0 || profiles.some((profile) => typeof profile !== 'string')) {
+          throw new Error(`Invalid worker assignment: ${role}/${complexity}`);
+        }
+      }
+    }
+  }
+  if ('workspace' in value) {
+    if (!isObject(value.workspace)) throw new Error('Invalid worker workspace config');
+    if ('defaultMode' in value.workspace && (typeof value.workspace.defaultMode !== 'string' || !workspaceModes.has(value.workspace.defaultMode))) {
+      throw new Error('Invalid worker workspace defaultMode');
+    }
+    if ('baseRev' in value.workspace && (typeof value.workspace.baseRev !== 'string' || value.workspace.baseRev.length === 0)) {
+      throw new Error('Invalid worker workspace baseRev');
+    }
+  }
+}
+
+function validateWorkerProfile(name: string, value: unknown): void {
+  if (!isObject(value)
+    || typeof value.harness !== 'string' || !harnesses.has(value.harness)
+    || typeof value.effort !== 'string' || !efforts.has(value.effort)
+    || ('model' in value && typeof value.model !== 'string')
+    || ('provider' in value && typeof value.provider !== 'string')) {
+    throw new Error(`Invalid worker profile: ${name}`);
+  }
+  if ((value.harness === 'codex' || value.harness === 'claude') && typeof value.model !== 'string') {
+    throw new Error(`${value.harness === 'claude' ? 'Claude' : 'Codex'} candidate requires model`);
+  }
+  if (value.harness === 'claude' && (value.effort === 'off' || value.effort === 'minimal')) {
+    throw new Error(`Claude does not support effort ${value.effort}`);
+  }
+}
+
 function validateWorkerSelection(config: OverseerConfig): void {
-  for (const assignments of Object.values(config.workerSelection.assignments)) {
-    for (const profiles of Object.values(assignments)) {
-      if (profiles.length === 0) throw new Error('Worker assignment must contain at least one profile');
+  for (const [harness, executable] of Object.entries(config.workerSelection.executables)) {
+    if (!harnesses.has(harness) || typeof executable !== 'string' || executable.length === 0) {
+      throw new Error(`Invalid worker executable: ${harness}`);
+    }
+  }
+  for (const [name, profile] of Object.entries(config.workerSelection.profiles)) validateWorkerProfile(name, profile);
+  if (!workspaceModes.has(config.workerSelection.workspace.defaultMode)) throw new Error('Invalid worker workspace defaultMode');
+  if (!config.workerSelection.workspace.baseRev) throw new Error('Invalid worker workspace baseRev');
+  for (const [role, assignments] of Object.entries(config.workerSelection.assignments)) {
+    for (const [complexity, profiles] of Object.entries(assignments)) {
+      if (!Array.isArray(profiles) || profiles.length === 0 || profiles.some((profile) => typeof profile !== 'string')) {
+        throw new Error(`Invalid worker assignment: ${role}/${complexity}`);
+      }
       for (const profile of profiles) {
         if (!config.workerSelection.profiles[profile]) throw new Error(`Unknown worker profile: ${profile}`);
       }

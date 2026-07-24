@@ -40,20 +40,28 @@ export function resolveWorkerCandidates(
     }];
   }
 
+  const configured = config.assignments[request.role][request.complexity];
   const names = request.profile
     ? [request.profile]
-    : config.assignments[request.role][request.complexity];
+    : request.model || request.effort
+      ? [configured[0]]
+      : configured;
   return names.map((profile) => {
     const value = config.profiles[profile];
     if (!value) throw new Error(`Unknown worker profile: ${profile}`);
     return {
       ...value,
+      model: request.model ?? value.model,
       effort: request.effort ?? value.effort,
       profile,
-      exact: Boolean(request.profile),
+      exact: Boolean(request.profile || request.model || request.effort),
       reason: request.profile
         ? `explicit profile ${profile}`
-        : `configured candidate for ${request.role}/${request.complexity}`,
+        : request.model
+          ? `model override of primary profile ${profile}`
+          : request.effort
+            ? `effort override of primary profile ${profile}`
+            : `configured candidate for ${request.role}/${request.complexity}`,
     };
   });
 }

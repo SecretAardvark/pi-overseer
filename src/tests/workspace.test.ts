@@ -21,6 +21,23 @@ describe('jj workspace lifecycle', () => {
     expect(created).toEqual({ path: '/workspaces/td-123-impl', changeId: 'abc123', baseRev: 'trunk()' });
   });
 
+  test('resolves base revision in target while creating output under workspace root', async () => {
+    const runner = new FakeRunner([
+      { stdout: '', stderr: '' },
+      { stdout: 'Working copy now at: abc123\n', stderr: '' },
+    ]);
+
+    const created = await createWorkspace(
+      { taskId: 'td-123', role: 'implementer', baseRev: '@', baseCwd: '/repo/target', name: 'td-123-impl' },
+      { projectRoot: '/repo', config: defaultConfig, runner },
+    );
+
+    expect(runner.calls[0]).toEqual({
+      command: 'jj', args: ['workspace', 'add', '/workspaces/td-123-impl', '-r', '@'], options: { cwd: '/repo/target' },
+    });
+    expect(created.path).toBe('/workspaces/td-123-impl');
+  });
+
   test('lists workspaces through jj', async () => {
     const runner = new FakeRunner([{ stdout: 'default: abc /repo\nworker: def /workspaces/worker\n', stderr: '' }]);
 

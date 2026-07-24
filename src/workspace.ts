@@ -6,13 +6,17 @@ export interface CreateWorkspaceArgs {
   taskId: string;
   role: OverseerRole;
   baseRev: string;
+  baseCwd?: string;
   name?: string;
 }
 
-export interface CreatedWorkspace {
+export interface AddedWorkspace {
   path: string;
-  changeId: string;
   baseRev: string;
+}
+
+export interface CreatedWorkspace extends AddedWorkspace {
+  changeId: string;
 }
 
 export interface CommandRunner {
@@ -44,11 +48,16 @@ export function createNodeCommandRunner(): CommandRunner {
   };
 }
 
-export async function createWorkspace(args: CreateWorkspaceArgs, ctx: WorkspaceContext): Promise<CreatedWorkspace> {
+export async function createWorkspace(
+  args: CreateWorkspaceArgs,
+  ctx: WorkspaceContext,
+  onAdded?: (workspace: AddedWorkspace) => void | Promise<void>,
+): Promise<CreatedWorkspace> {
   const name = args.name ?? `${args.taskId}-${args.role}`;
   const workspacePath = resolve(ctx.projectRoot, ctx.config.jj.workspaceRoot, name);
 
-  await ctx.runner.run('jj', ['workspace', 'add', workspacePath, '-r', args.baseRev], { cwd: ctx.projectRoot });
+  await ctx.runner.run('jj', ['workspace', 'add', workspacePath, '-r', args.baseRev], { cwd: args.baseCwd ?? ctx.projectRoot });
+  await onAdded?.({ path: workspacePath, baseRev: args.baseRev });
   const result = await ctx.runner.run('jj', ['new', '-m', `work: ${args.taskId} ${args.role}`], { cwd: workspacePath });
 
   return {

@@ -1,9 +1,11 @@
 import { buildHarnessCommand } from './harness-adapters';
 import { buildRolePrompt, spawnAgent, type SpawnedHerdrAgent } from './herdr';
 import type { OverseerAgentRecord } from './state';
+import { realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import type { OverseerConfig, WorkerHarness, WorkerWorkspaceMode } from './types';
 import { resolveWorkerCandidates, type ResolvedWorkerCandidate, type WorkerSelectionRequest } from './worker-selection';
-import { decideWorkspace, nextWorkspaceName } from './workspace-policy';
+import { decideWorkspace, nextWorkspaceName, validateWorkspaceRequest } from './workspace-policy';
 import {
   createWorkspace,
   isWorkspaceDirty,
@@ -47,6 +49,15 @@ export interface DispatchContext {
   runner: CommandRunner;
   env?: Pick<NodeJS.ProcessEnv, 'HERDR_ENV'>;
   agents: OverseerAgentRecord[];
+  lifecycle?: {
+    onWorkspacePrepared?(workspace: DispatchWorkspace): void | Promise<void>;
+    onAgentSpawned?(
+      spawned: SpawnedHerdrAgent,
+      selection: ResolvedWorkerCandidate,
+      rejections: CandidateRejection[],
+      workspace: DispatchWorkspace,
+    ): void | Promise<void>;
+  };
 }
 
 export class DispatchError extends Error {
@@ -58,12 +69,43 @@ export class DispatchError extends Error {
 
 export async function dispatchWorker(request: DispatchWorkerRequest, context: DispatchContext): Promise<DispatchWorkerResult> {
   const candidates = resolveWorkerCandidates(request, context.config.workerSelection);
-  const activeMutatingOwner = context.agents.some((agent) =>
+  validateWorkspaceRequest(request);
+  const targetPath = await canonicalWorkspacePath(request.targetPath, context.projectRoot);
+  const rejections: CandidateRejection[] = [];
+  const validCandidates = candidates.filter((candidate) => {
+    try {
+      buildHarnessCommand(candidate, {
+        role: request.role,
+        taskId: request.taskId,
+        cwd: targetPath,
+        prompt: request.prompt,
+        rolePrompt: '',
+        mayEdit: request.mayEdit,
+      }, context.config.workerSelection);
+      return true;
+    } catch (error) {
+      if (candidate.exact) throw error;
+      rejections.push({ profile: candidate.profile, harness: candidate.harness, reason: errorMessage(error) });
+      return false;
+    }
+  });
+  if (validCandidates.length === 0) {
+    throw new DispatchError('Unable to launch any worker candidate', {
+      path: targetPath,
+      isolated: false,
+      reason: 'all candidates failed preflight',
+    }, rejections);
+  }
+
+  const agentPaths = await Promise.all(context.agents.map((agent) =>
+    canonicalWorkspacePath(agent.jjWorkspacePath ?? agent.workspacePath, context.projectRoot),
+  ));
+  const activeMutatingOwner = context.agents.some((agent, index) =>
     ['starting', 'running', 'blocked'].includes(agent.status)
-    && (agent.role === 'implementer' || agent.role === 'tester')
-    && (agent.jjWorkspacePath ?? agent.workspacePath) === request.targetPath,
+    && (agent.mayEdit === true || (agent.mayEdit === undefined && agent.role === 'implementer'))
+    && agentPaths[index] === targetPath,
   );
-  const status = await workspaceStatus(request.targetPath, context.runner);
+  const status = await workspaceStatus(targetPath, context.runner);
   const decision = decideWorkspace({
     role: request.role,
     mode: request.workspaceMode,
@@ -74,7 +116,7 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
   });
 
   let workspace: DispatchWorkspace = {
-    path: request.targetPath,
+    path: targetPath,
     isolated: false,
     reason: decision.reason,
   };
@@ -85,9 +127,15 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
       taskId: request.taskId ?? request.label,
       role: request.role,
       baseRev: request.baseRev,
+      baseCwd: targetPath,
       name,
-    }, context);
+    }, context, async (added) => {
+      workspace = { ...added, isolated: true, reason: decision.reason };
+      await context.lifecycle?.onWorkspacePrepared?.(workspace);
+    });
     workspace = { ...created, isolated: true, reason: decision.reason };
+  } else {
+    await context.lifecycle?.onWorkspacePrepared?.(workspace);
   }
 
   const rolePrompt = buildRolePrompt({
@@ -97,9 +145,7 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
     herdrWorkspaceLabel: request.herdrWorkspaceLabel,
     mayEdit: request.mayEdit,
   });
-  const rejections: CandidateRejection[] = [];
-
-  for (const candidate of candidates) {
+  for (const candidate of validCandidates) {
     const executable = context.config.workerSelection.executables[candidate.harness];
     try {
       await context.runner.run('which', [executable]);
@@ -112,6 +158,7 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
       continue;
     }
 
+    let spawned: SpawnedHerdrAgent;
     try {
       const command = buildHarnessCommand(candidate, {
         role: request.role,
@@ -121,7 +168,7 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
         rolePrompt,
         mayEdit: request.mayEdit,
       }, context.config.workerSelection);
-      const spawned = await spawnAgent({
+      spawned = await spawnAgent({
         taskId: request.taskId,
         jjWorkspacePath: workspace.path,
         herdrWorkspaceLabel: request.herdrWorkspaceLabel,
@@ -129,17 +176,28 @@ export async function dispatchWorker(request: DispatchWorkerRequest, context: Di
         label: request.label,
         command,
       }, { config: context.config, runner: context.runner, env: context.env });
-      return { spawned, selection: candidate, selectionReason: candidate.reason, rejections, workspace };
     } catch (error) {
       rejections.push({
         profile: candidate.profile,
         harness: candidate.harness,
         reason: errorMessage(error),
       });
+      continue;
     }
+    await context.lifecycle?.onAgentSpawned?.(spawned, candidate, [...rejections], workspace);
+    return { spawned, selection: candidate, selectionReason: candidate.reason, rejections, workspace };
   }
 
   throw new DispatchError('Unable to launch any worker candidate', workspace, rejections);
+}
+
+export async function canonicalWorkspacePath(path: string, projectRoot: string): Promise<string> {
+  const absolute = resolve(projectRoot, path);
+  try {
+    return await realpath(absolute);
+  } catch {
+    return absolute;
+  }
 }
 
 function errorMessage(error: unknown): string {

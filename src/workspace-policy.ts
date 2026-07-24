@@ -9,9 +9,24 @@ export interface WorkspaceDecisionInput {
   independent: boolean;
 }
 
+export function validateWorkspaceRequest(
+  input: Pick<WorkspaceDecisionInput, 'role' | 'mode' | 'mayEdit'>,
+): void {
+  if ((input.role === 'reviewer' || input.role === 'researcher') && input.mayEdit) {
+    throw new Error(`${input.role} cannot edit`);
+  }
+  if (input.mode === 'shared' && input.role === 'tester' && input.mayEdit) {
+    throw new Error('editing tester requires isolation');
+  }
+}
+
 export function decideWorkspace(input: WorkspaceDecisionInput): { isolated: boolean; reason: string } {
+  validateWorkspaceRequest(input);
   if (input.mode === 'isolated') return { isolated: true, reason: 'explicit isolated mode' };
-  if (input.mode === 'shared') return { isolated: false, reason: 'explicit shared mode' };
+  if (input.mode === 'shared') {
+    if (input.mayEdit && input.activeMutatingOwner) throw new Error('target has an active mutating worker');
+    return { isolated: false, reason: 'explicit shared mode' };
+  }
   if (input.independent) return { isolated: true, reason: 'independent retry or review requested' };
   if (input.role === 'reviewer' || input.role === 'researcher' || !input.mayEdit) {
     return { isolated: false, reason: 'read-only worker' };

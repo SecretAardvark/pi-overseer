@@ -23,6 +23,16 @@ test('editing tester always isolates', () => {
   expect(decideWorkspace({ ...base, role: 'tester', mayEdit: true }).isolated).toBe(true);
 });
 
+test('reviewers and researchers cannot request edit access', () => {
+  expect(() => decideWorkspace({ ...base, role: 'reviewer', mayEdit: true })).toThrow('reviewer cannot edit');
+  expect(() => decideWorkspace({ ...base, role: 'researcher', mayEdit: true })).toThrow('researcher cannot edit');
+});
+
+test('explicit shared mode rejects incompatible mutating workers', () => {
+  expect(() => decideWorkspace({ ...base, role: 'tester', mode: 'shared' })).toThrow('editing tester requires isolation');
+  expect(() => decideWorkspace({ ...base, mode: 'shared', activeMutatingOwner: true })).toThrow('active mutating worker');
+});
+
 test('explicit modes win', () => {
   expect(decideWorkspace({ ...base, mode: 'isolated' }).isolated).toBe(true);
   expect(decideWorkspace({ ...base, mode: 'shared', dirty: true }).isolated).toBe(false);
